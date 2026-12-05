@@ -121,7 +121,13 @@ chaque minuterie créée par une action à l'écran y est poussée. Sans
 la variable ils visent 12345 — le réacteur de l'ancienne pile, qui
 recevrait les minuteries de la nouvelle. Contrôle :
 `systemctl show -p Environment kuneagi-web kuneagi-system` doit
-donner deux fois la même adresse. Pointer le frontal vers 5003. Après la victoire,
+donner deux fois la même adresse. **Cette commande montre la
+configuration, pas le processus** : après un `daemon-reload`, une
+unité déjà lancée garde l'ancienne socket jusqu'à son redémarrage.
+Poser les deux drop-in avant le premier démarrage ; sinon
+`systemctl try-restart kuneagi-system kuneagi-web`, et seulement
+ensuite vérifier une minuterie (`ss -ltnp | grep 12346` montre le
+réacteur à l'écoute). Pointer le frontal vers 5003. Après la victoire,
 gardez ces ports — ils sont désormais ceux de la maison.
 
 ### Le raccourcisseur d'URL remplacé
@@ -151,6 +157,13 @@ Trois points avant de couper l'ancien service :
 - **Résolution.** Vérifier sur 5124 que quelques codes existants
   (anciens et récents) redirigent bien, avant de toucher nginx.
 
+- **Derniers liens.** Tout code créé sur l'ancien service après la
+  copie de sa base manquera au nouveau. Juste avant la bascule :
+  geler les créations côté legacy, recopier la base, **rejouer
+  l'import** sur cette copie finale (il est idempotent : les codes
+  déjà présents sont comptés `skipped_existing`), puis changer
+  l'upstream.
+
 La bascule est alors l'upstream nginx `urlmetadataws` :
 `127.0.0.1:5123` → `127.0.0.1:5124`, et l'extinction du conteneur
 legacy ne dépend plus de lui.
@@ -164,8 +177,10 @@ minuteries se voit à INFO) et `var/mail-out/`, puis dérouler la
 bascule du runbook (`docs/fr/production-migration.md`, §6) :
 `novaideo.mail_debug = false`, SMTP réel, service SMS réel — dans
 `production.ini` **et** `production-system.ini` (c'est le processus
-système qui envoie les courriels des minuteries) —, redémarrage des
-deux services, fumée web et système, DNS.
+système qui envoie les courriels des minuteries) —,
+`systemctl try-restart kuneagi-system kuneagi-web` (les seules
+unités actives : en topologie A le web doit rester arrêté), fumée
+web et système, DNS.
 
 En frontal : nginx (ou varnish) porte le TLS et proxifie vers
 `127.0.0.1:6543` ; waitress lit les en-têtes `X-Forwarded-*`.
@@ -178,7 +193,11 @@ En frontal : nginx (ou varnish) porte le TLS et proxifie vers
       sudo -u kuneagi git -C /srv/kuneagi/app fetch origin
       sudo -u kuneagi git -C /srv/kuneagi/app reset --hard <NOUVEAU_SHA>
       sudo -u kuneagi bash -c 'cd /srv/kuneagi/app && SIBLINGS=0 bash tools/bootstrap-modern.sh'
-      systemctl restart kuneagi-system kuneagi-web
+      systemctl try-restart kuneagi-system kuneagi-web
+
+  `try-restart` et non `restart` : il ne relance que les unités
+  actives. En topologie A, `restart` démarrerait le web à côté du
+  processus système — deux processus sur un FileStorage, `LockError`.
 
 - **Sauvegardes** (quotidien, cron ou timer systemd, compte kuneagi) :
 

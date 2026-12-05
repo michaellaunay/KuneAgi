@@ -229,20 +229,35 @@ class UrlMetadataTests(unittest.TestCase):
         self.assertIsNone(_url_metadata_value(parsed, 'image'))
         self.assertEqual(_url_metadata_value(parsed, 'image', ''), '')
 
-    def test_dublin_core_description_is_unwrapped(self):
-        # metadata_parser 2 hands Dublin Core values as mappings; the
-        # preview truncates the description as a string
+    def _preview_of(self, head):
         import os
         import tempfile
         from novaideo.utilities.util import extract_urls_metadata
         handle, path = tempfile.mkstemp(suffix='.html')
         os.write(handle, (
-            b'<html><head><title>T</title>'
-            b'<meta name="dc.description" content="DC description">'
+            b'<html><head><title>T</title>' + head +
             b'</head><body></body></html>'))
         os.close(handle)
         self.addCleanup(os.remove, path)
-        preview = extract_urls_metadata(['file://' + path])[0]
+        return extract_urls_metadata(['file://' + path])[0]
+
+    def test_dublin_core_description_is_unwrapped(self):
+        # metadata_parser 2 hands Dublin Core values as mappings; the
+        # preview truncates the description as a string. `dc:` is the
+        # spelling both parser generations read.
+        preview = self._preview_of(
+            b'<meta name="dc:description" content="DC description">')
+        self.assertEqual(preview['description'], 'DC description...')
+
+    def test_dotted_dublin_core_on_the_modern_parser(self):
+        # `dc.description` is read by the modern parser only: the 2017
+        # one (0.6.17) ignores it, and that behaviour is left alone.
+        import metadata_parser
+        if hasattr(metadata_parser.MetadataParser, 'get_metadata'):
+            self.skipTest('historical metadata_parser')
+
+        preview = self._preview_of(
+            b'<meta name="dc.description" content="DC description">')
         self.assertEqual(preview['description'], 'DC description...')
 
 

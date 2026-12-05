@@ -57,7 +57,7 @@ The supporting artifacts referenced here are in the repository:
    migration journal. On the target host build with `SIBLINGS=0`
    (strictly the locked commits). The build is a valid target only
    when both CI floors are green at that commit AND the full
-   characterisation suite (141 tests, 91 + 50) passes locally on the
+   characterisation suite (142 tests, 92 + 50) passes locally on the
    fresh build, in its two halves (the
    exact `-m` filters are in
    [`modern-harness.md`](modern-harness.md)). This proves the target
@@ -118,7 +118,12 @@ legacy instance is untouched).
    keeps writing its mail to `var/mail-out/` and sending its SMS to
    the dummy service, with no visible error. Check:
    `grep -n 'mail_debug\|sms.service' etc/production*.ini`.
-2. Restart both services; smoke-check one outbound mail on a
+2. Restart **what is running, and nothing else**:
+   `systemctl try-restart kuneagi-system kuneagi-web` (`try-restart`
+   only touches active units). In topology A only `kuneagi-system`
+   is in service: a `restart` of both would *start* the web, and two
+   processes would fight over `Data.fs` (`LockError`). In topology
+   B, both restart. Smoke-check one outbound mail on a
    controlled account, **web side** (an on-screen action) **and
    system side** (a send triggered by a timer — also check that
    `var/mail-out/` has stopped growing).
@@ -138,10 +143,21 @@ Surviving the first real production cycle IS the release event. Then:
 1. Tag the four repositories at the deployed shas:
 
    ```bash
-   for r in dace pontus daceui KuneAgi; do
-     (cd $r && git tag -a v2.0.0 -m "First production cycle survived on the modern stack" && git push origin v2.0.0)
+   msg="First production cycle survived on the modern stack"
+   # KuneAgi: the deployed commit (git -C /srv/kuneagi/app rev-parse HEAD)
+   git -C KuneAgi tag -a v2.0.0 -m "$msg" <SHA_KUNEAGI>
+   # the trio: the commits THAT uv.lock pins, never the clones' HEAD
+   for r in dace pontus daceui; do
+     sha=$(git -C KuneAgi show <SHA_KUNEAGI>:uv.lock \
+           | grep -o "michaellaunay/$r\.git#[0-9a-f]\{40\}" | head -1 | cut -d'#' -f2)
+     git -C $r fetch origin && git -C $r tag -a v2.0.0 -m "$msg" "$sha"
    done
+   for r in dace pontus daceui KuneAgi; do git -C $r push origin v2.0.0; done
    ```
+
+   The sha is handed to `git tag` explicitly: `SIBLINGS=0` built from
+   the lock, but the sibling clones' `HEAD` may have moved since —
+   tagging it would mark code that was never deployed.
 
 2. Execute the merge-backs to the `ecreall` organisation: plain
    fast-forward pushes for the three libraries, the adoption merges

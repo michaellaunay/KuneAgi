@@ -29,6 +29,13 @@
   too, the target is built with ``SIBLINGS=0``, ``DACE_SOCKET_URL``
   goes on both the web and system units while cohabiting, and the
   shortener needs its public URL set.
+- Second counter-audit pass: the Dublin Core guard test now uses
+  ``dc:description`` (read by both parser generations; the dotted
+  spelling keeps a modern-only test) - suite 142/142 (92+50). Guides:
+  ``systemctl try-restart`` so topology A never starts the web,
+  ``DACE_SOCKET_URL`` applies at unit restart only, final shortener
+  import after freezing creations, release tags on the ``uv.lock``
+  shas.
 - ``etc/zeo-modern.conf`` and ``etc/zodb-modern.conf`` enter the
   repository; the ini template spells out the system-process
   differences; compiled ``.mo`` catalogues are now packaged.

@@ -58,7 +58,7 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    `SIBLINGS=0` (strictement les commits verrouillés). La
    construction n'est une cible valide que si les deux étages de CI
    sont verts à ce commit ET si la suite de caractérisation complète
-   (141 tests, 91 + 50) passe localement sur la construction fraîche,
+   (142 tests, 92 + 50) passe localement sur la construction fraîche,
    en ses deux moitiés (les filtres `-m` exacts
    sont dans [`modern-harness.md`](modern-harness.md)). Cela prouve la
    cible AVANT toute donnée de production. Après le merge-back vers
@@ -121,7 +121,13 @@ Une porte qui échoue → stop, investigation, et au besoin repli
    `var/mail-out/` et d'envoyer ses SMS au service factice, sans
    erreur visible. Contrôle :
    `grep -n 'mail_debug\|sms.service' etc/production*.ini`.
-2. Redémarrer les deux services ; contrôle de fumée d'un mail sortant
+2. Redémarrer **ce qui tourne, et rien d'autre** :
+   `systemctl try-restart kuneagi-system kuneagi-web` (`try-restart`
+   ne touche que les unités actives). En topologie A seul
+   `kuneagi-system` existe en service : un `restart` des deux
+   *démarrerait* le web, et deux processus se disputeraient
+   `Data.fs` (`LockError`). En topologie B, les deux redémarrent.
+   Contrôle de fumée d'un mail sortant
    sur un compte maîtrisé, **côté web** (une action à l'écran) **et
    côté système** (un envoi déclenché par une minuterie — vérifier
    aussi que `var/mail-out/` ne grossit plus).
@@ -142,10 +148,21 @@ version. Ensuite :
 1. Taguer les quatre dépôts aux shas déployés :
 
    ```bash
-   for r in dace pontus daceui KuneAgi; do
-     (cd $r && git tag -a v2.0.0 -m "First production cycle survived on the modern stack" && git push origin v2.0.0)
+   msg="First production cycle survived on the modern stack"
+   # KuneAgi: the deployed commit (git -C /srv/kuneagi/app rev-parse HEAD)
+   git -C KuneAgi tag -a v2.0.0 -m "$msg" <SHA_KUNEAGI>
+   # the trio: the commits THAT uv.lock pins, never the clones' HEAD
+   for r in dace pontus daceui; do
+     sha=$(git -C KuneAgi show <SHA_KUNEAGI>:uv.lock \
+           | grep -o "michaellaunay/$r\.git#[0-9a-f]\{40\}" | head -1 | cut -d'#' -f2)
+     git -C $r fetch origin && git -C $r tag -a v2.0.0 -m "$msg" "$sha"
    done
+   for r in dace pontus daceui KuneAgi; do git -C $r push origin v2.0.0; done
    ```
+
+   Le SHA est passé explicitement à `git tag` : `SIBLINGS=0` a
+   construit depuis le verrou, mais le `HEAD` des clones voisins a pu
+   avancer depuis — le taguer marquerait un code jamais déployé.
 
 2. Exécuter les merge-backs vers l'organisation `ecreall` : simples
    pushes fast-forward pour les trois bibliothèques, coutures

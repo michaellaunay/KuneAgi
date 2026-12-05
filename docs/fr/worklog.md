@@ -658,3 +658,12 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   du raccourcisseur gagne l'URL publique et le bilan d'import. Les
   « 3 avis » setuptools sont 2 vulnérabilités distinctes. Reste
   ouvert : un contrôle explicite du démarrage du réacteur.
+
+- **Seconde passe du contre-audit (05/12/2026).** Le test Dublin Core
+  échouait sur la pile historique (`dc.description` n'y est pas lu) :
+  le test commun passe à `dc:description`, la graphie pointée garde
+  un test propre au parseur moderne — suite 142/142 (92 + 50). Quatre
+  consignes d'exploitation précisées : `try-restart` (jamais de web
+  démarré par mégarde en topologie A), prise d'effet de
+  `DACE_SOCKET_URL` au redémarrage seulement, import final du
+  raccourcisseur après gel, tags aux shas de `uv.lock`.

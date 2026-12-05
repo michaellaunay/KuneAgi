@@ -610,3 +610,12 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   and the import report. The "3 advisories" on setuptools are 2
   distinct vulnerabilities. Still open: an explicit check that the
   reactor started.
+
+- **Second pass of the counter-audit (2026-12-05).** The Dublin Core
+  test failed on the historical stack (`dc.description` is not read
+  there): the shared test moves to `dc:description`, the dotted
+  spelling keeps a modern-only test — suite 142/142 (92 + 50). Four
+  operating instructions made precise: `try-restart` (never a web
+  started by accident in topology A), `DACE_SOCKET_URL` taking effect
+  at restart only, a final shortener import after the freeze, tags at
+  the `uv.lock` shas.

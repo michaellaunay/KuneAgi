@@ -116,7 +116,12 @@ fix level.) The web workers are *clients* of the reactor: every timer
 created by an on-screen action is pushed to it. Without the variable
 they aim at 12345 — the old stack's reactor, which would receive the
 new stack's timers. Check: `systemctl show -p Environment kuneagi-web
-kuneagi-system` must give the same address twice. Point the frontend at 5003. After victory, keep these
+kuneagi-system` must give the same address twice. **That command
+shows the configuration, not the process**: after a `daemon-reload`,
+a unit already running keeps the old socket until it restarts. Lay
+both drop-ins before the first start; otherwise `systemctl
+try-restart kuneagi-system kuneagi-web`, and only then check a timer
+(`ss -ltnp | grep 12346` shows the reactor listening). Point the frontend at 5003. After victory, keep these
 ports — they are now the house's.
 
 ### The URL shortener replaced
@@ -146,6 +151,13 @@ Three points before cutting the old service:
 - **Resolution.** Check on 5124 that a few existing codes (old and
   recent) do redirect, before touching nginx.
 
+- **Last links.** Any code minted on the old service after its
+  database was copied will be missing on the new one. Right before
+  the switchover: freeze creations on the legacy side, copy the
+  database again, **re-run the import** on that final copy (it is
+  idempotent: codes already present count as `skipped_existing`),
+  then change the upstream.
+
 The switchover is then the nginx upstream `urlmetadataws`:
 `127.0.0.1:5123` → `127.0.0.1:5124`, and turning the legacy
 container off no longer depends on it.
@@ -159,8 +171,9 @@ at INFO) and `var/mail-out/`, then run the runbook switchover
 (`docs/en/production-migration.md`, §6): `novaideo.mail_debug =
 false`, real SMTP, real SMS service — in `production.ini` **and**
 `production-system.ini` (the system process is the one sending the
-timers' mail) —, restart of both services, web and system smoke
-tests, DNS.
+timers' mail) —, `systemctl try-restart kuneagi-system kuneagi-web`
+(active units only: in topology A the web must stay stopped), web
+and system smoke tests, DNS.
 
 In front: nginx (or varnish) carries TLS and proxies to
 `127.0.0.1:6543`; waitress reads the `X-Forwarded-*` headers.
@@ -173,7 +186,11 @@ In front: nginx (or varnish) carries TLS and proxies to
       sudo -u kuneagi git -C /srv/kuneagi/app fetch origin
       sudo -u kuneagi git -C /srv/kuneagi/app reset --hard <NEW_SHA>
       sudo -u kuneagi bash -c 'cd /srv/kuneagi/app && SIBLINGS=0 bash tools/bootstrap-modern.sh'
-      systemctl restart kuneagi-system kuneagi-web
+      systemctl try-restart kuneagi-system kuneagi-web
+
+  `try-restart`, not `restart`: it only relaunches active units. In
+  topology A, `restart` would start the web next to the system
+  process — two processes on one FileStorage, `LockError`.
 
 - **Backups** (daily, cron or systemd timer, kuneagi account):
 
