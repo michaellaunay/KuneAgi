@@ -131,7 +131,12 @@ Une porte qui échoue → stop, investigation, et au besoin repli
    sur un compte maîtrisé, **côté web** (une action à l'écran) **et
    côté système** (un envoi déclenché par une minuterie — vérifier
    aussi que `var/mail-out/` ne grossit plus).
-3. Basculer DNS/proxy vers la nouvelle instance.
+3. Pointer le frontal sur le port **de la topologie retenue**
+   (A : celui de `kuneagi-system`, 5002 ou 5003 en cohabitation ;
+   B : 6543 — tableau dans [`deployment.md`](deployment.md)) et
+   vérifier un `200` par une requête HTTP à travers le frontal
+   (`curl --resolve`, même section).
+4. Alors seulement, basculer le DNS vers la nouvelle instance.
 
 ## 7. Rollback
 
@@ -148,21 +153,21 @@ version. Ensuite :
 1. Taguer les quatre dépôts aux shas déployés :
 
    ```bash
-   msg="First production cycle survived on the modern stack"
-   # KuneAgi: the deployed commit (git -C /srv/kuneagi/app rev-parse HEAD)
-   git -C KuneAgi tag -a v2.0.0 -m "$msg" <SHA_KUNEAGI>
-   # the trio: the commits THAT uv.lock pins, never the clones' HEAD
-   for r in dace pontus daceui; do
-     sha=$(git -C KuneAgi show <SHA_KUNEAGI>:uv.lock \
-           | grep -o "michaellaunay/$r\.git#[0-9a-f]\{40\}" | head -1 | cut -d'#' -f2)
-     git -C $r fetch origin && git -C $r tag -a v2.0.0 -m "$msg" "$sha"
-   done
-   for r in dace pontus daceui KuneAgi; do git -C $r push origin v2.0.0; done
+   cd KuneAgi
+   DRY_RUN=1 tools/tag-release.sh v2.0.0 <SHA_KUNEAGI>   # contrôles seuls
+   tools/tag-release.sh v2.0.0 <SHA_KUNEAGI>
    ```
 
-   Le SHA est passé explicitement à `git tag` : `SIBLINGS=0` a
-   construit depuis le verrou, mais le `HEAD` des clones voisins a pu
-   avancer depuis — le taguer marquerait un code jamais déployé.
+   `<SHA_KUNEAGI>` est le commit déployé
+   (`git -C /srv/kuneagi/app rev-parse HEAD`). Le script tague le
+   trio aux commits que `uv.lock` épingle **à ce commit** — jamais au
+   `HEAD` des clones voisins, qui a pu avancer. Il ne pousse rien
+   avant d'avoir validé les quatre cibles (un tag déjà présent, en
+   local ou à distance, doit désigner la cible), s'arrête en erreur
+   sur un push refusé, puis relit les quatre tags distants.
+   **N'annoncer la version que sur sa dernière ligne** (« published
+   on the four repositories ») et un code de sortie 0 ; après un
+   échec, corriger et relancer (il est idempotent).
 
 2. Exécuter les merge-backs vers l'organisation `ecreall` : simples
    pushes fast-forward pour les trois bibliothèques, coutures

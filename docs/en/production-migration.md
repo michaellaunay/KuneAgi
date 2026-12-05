@@ -127,7 +127,12 @@ legacy instance is untouched).
    controlled account, **web side** (an on-screen action) **and
    system side** (a send triggered by a timer — also check that
    `var/mail-out/` has stopped growing).
-3. Flip DNS/proxy to the new instance.
+3. Point the frontend at the port **of the chosen topology**
+   (A: that of `kuneagi-system`, 5002 or 5003 while cohabiting;
+   B: 6543 — table in [`deployment.md`](deployment.md)) and check a
+   `200` with an HTTP request through the frontend
+   (`curl --resolve`, same section).
+4. Only then flip DNS to the new instance.
 
 ## 7. Rollback
 
@@ -143,21 +148,21 @@ Surviving the first real production cycle IS the release event. Then:
 1. Tag the four repositories at the deployed shas:
 
    ```bash
-   msg="First production cycle survived on the modern stack"
-   # KuneAgi: the deployed commit (git -C /srv/kuneagi/app rev-parse HEAD)
-   git -C KuneAgi tag -a v2.0.0 -m "$msg" <SHA_KUNEAGI>
-   # the trio: the commits THAT uv.lock pins, never the clones' HEAD
-   for r in dace pontus daceui; do
-     sha=$(git -C KuneAgi show <SHA_KUNEAGI>:uv.lock \
-           | grep -o "michaellaunay/$r\.git#[0-9a-f]\{40\}" | head -1 | cut -d'#' -f2)
-     git -C $r fetch origin && git -C $r tag -a v2.0.0 -m "$msg" "$sha"
-   done
-   for r in dace pontus daceui KuneAgi; do git -C $r push origin v2.0.0; done
+   cd KuneAgi
+   DRY_RUN=1 tools/tag-release.sh v2.0.0 <SHA_KUNEAGI>   # checks only
+   tools/tag-release.sh v2.0.0 <SHA_KUNEAGI>
    ```
 
-   The sha is handed to `git tag` explicitly: `SIBLINGS=0` built from
-   the lock, but the sibling clones' `HEAD` may have moved since —
-   tagging it would mark code that was never deployed.
+   `<SHA_KUNEAGI>` is the deployed commit
+   (`git -C /srv/kuneagi/app rev-parse HEAD`). The script tags the
+   trio at the commits `uv.lock` pins **at that commit** — never at
+   the sibling clones' `HEAD`, which may have moved. It pushes
+   nothing before the four targets are validated (a tag already
+   present, locally or on the remote, must point at the target),
+   stops with an error on a refused push, then reads the four remote
+   tags back. **Announce the release only on its last line**
+   ("published on the four repositories") and exit code 0; after a
+   failure, fix and re-run (it is idempotent).
 
 2. Execute the merge-backs to the `ecreall` organisation: plain
    fast-forward pushes for the three libraries, the adoption merges

@@ -127,8 +127,9 @@ unité déjà lancée garde l'ancienne socket jusqu'à son redémarrage.
 Poser les deux drop-in avant le premier démarrage ; sinon
 `systemctl try-restart kuneagi-system kuneagi-web`, et seulement
 ensuite vérifier une minuterie (`ss -ltnp | grep 12346` montre le
-réacteur à l'écoute). Pointer le frontal vers 5003. Après la victoire,
-gardez ces ports — ils sont désormais ceux de la maison.
+réacteur à l'écoute). Après la victoire, gardez ces ports — ils sont
+désormais ceux de la maison. La cible du frontal dépend de la
+topologie : voir « Premier démarrage et bascule ».
 
 ### Le raccourcisseur d'URL remplacé
 
@@ -182,8 +183,24 @@ système qui envoie les courriels des minuteries) —,
 unités actives : en topologie A le web doit rester arrêté), fumée
 web et système, DNS.
 
-En frontal : nginx (ou varnish) porte le TLS et proxifie vers
-`127.0.0.1:6543` ; waitress lit les en-têtes `X-Forwarded-*`.
+En frontal : nginx (ou varnish) porte le TLS ; waitress lit les
+en-têtes `X-Forwarded-*`. **La cible du proxy dépend de la
+topologie** — en A, `kuneagi-web` est arrêté et rien n'écoute sur
+6543 (y pointer nginx = 502) :
+
+| Topologie | Qui sert le site | Cible du frontal (cohabitation) | Cible du frontal (legacy éteint, ports d'origine) |
+|---|---|---|---|
+| **A** (processus système seul) | `kuneagi-system` | `127.0.0.1:5003` | `127.0.0.1:5002` |
+| **B** (ZEO + web + système) | `kuneagi-web` | `127.0.0.1:6543` | `127.0.0.1:6543` |
+
+Avant de toucher au DNS, prouver la chaîne complète **à travers le
+frontal**, depuis le serveur :
+
+    ss -ltnp | grep -E ':(5002|5003|6543)\b'      # qui écoute vraiment
+    curl -sS -o /dev/null -w '%{http_code}\n' \
+        --resolve <domaine>:443:127.0.0.1 https://<domaine>/@@login
+
+Attendu : `200`. Un `502` = le frontal vise un port sans service.
 
 ## Exploitation
 
@@ -193,7 +210,15 @@ En frontal : nginx (ou varnish) porte le TLS et proxifie vers
       sudo -u kuneagi git -C /srv/kuneagi/app fetch origin
       sudo -u kuneagi git -C /srv/kuneagi/app reset --hard <NOUVEAU_SHA>
       sudo -u kuneagi bash -c 'cd /srv/kuneagi/app && SIBLINGS=0 bash tools/bootstrap-modern.sh'
+      systemctl try-restart kuneagi-zeo
       systemctl try-restart kuneagi-system kuneagi-web
+
+  Le serveur ZEO **d'abord**, ses clients ensuite : `runzeo` tourne
+  dans le même environnement, et sans redémarrage il resterait sur
+  l'ancienne version du code (la mise à jour de décembre fait passer
+  ZEO de 6.2 à 6.3) face à des clients neufs. En topologie A l'unité
+  est inactive et la ligne ne fait rien. Contrôle :
+  `systemctl show -p ActiveEnterTimestamp kuneagi-zeo kuneagi-web kuneagi-system`.
 
   `try-restart` et non `restart` : il ne relance que les unités
   actives. En topologie A, `restart` démarrerait le web à côté du

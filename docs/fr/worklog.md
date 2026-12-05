@@ -667,3 +667,14 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   démarré par mégarde en topologie A), prise d'effet de
   `DACE_SOCKET_URL` au redémarrage seulement, import final du
   raccourcisseur après gel, tags aux shas de `uv.lock`.
+
+- **Troisième passe du contre-audit (05/12/2026).** Trois procédures
+  corrigées. Le guide envoyait le frontal sur 6543 quelle que soit la
+  topologie, alors qu'en A le site est servi par le processus système
+  (5002/5003) : cible donnée par topologie, et requête HTTP à travers
+  le frontal avant le DNS. La publication des tags pouvait « réussir »
+  avec un tag faux ou manquant : `tools/tag-release.sh` valide les
+  quatre cibles avant tout push, échoue sur un push refusé et relit
+  les tags distants (rejoué sur dépôts de test : cas normal, tag
+  local divergent, push refusé). En topologie B, une mise à jour
+  redémarre désormais le serveur ZEO avant ses clients.

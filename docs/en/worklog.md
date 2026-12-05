@@ -619,3 +619,14 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   started by accident in topology A), `DACE_SOCKET_URL` taking effect
   at restart only, a final shortener import after the freeze, tags at
   the `uv.lock` shas.
+
+- **Third pass of the counter-audit (2026-12-05).** Three procedures
+  fixed. The guide sent the frontend to 6543 whatever the topology,
+  while in A the site is served by the system process (5002/5003):
+  target given per topology, and an HTTP request through the frontend
+  before DNS. Publishing the tags could "succeed" with a wrong or
+  missing tag: `tools/tag-release.sh` validates the four targets
+  before any push, fails on a refused push and reads the remote tags
+  back (replayed on test repositories: normal case, divergent local
+  tag, refused push). In topology B, an upgrade now restarts the ZEO
+  server before its clients.

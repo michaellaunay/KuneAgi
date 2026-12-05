@@ -36,6 +36,13 @@
   ``DACE_SOCKET_URL`` applies at unit restart only, final shortener
   import after freezing creations, release tags on the ``uv.lock``
   shas.
+- Third counter-audit pass: ``tools/tag-release.sh`` tags the four
+  repositories at the deployed commits (trio from ``uv.lock``),
+  validates every target before the first push, fails on a refused
+  push and reads the remote tags back. Guides: frontend target per
+  topology (A serves on the system port, not 6543) with an HTTP check
+  through the frontend before DNS; a code upgrade restarts the ZEO
+  server before its clients.
 - ``etc/zeo-modern.conf`` and ``etc/zodb-modern.conf`` enter the
   repository; the ini template spells out the system-process
   differences; compiled ``.mo`` catalogues are now packaged.
