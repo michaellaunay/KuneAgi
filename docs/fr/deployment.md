@@ -110,6 +110,21 @@ elle :
 surchargeable ».) Pointer le frontal vers 5003. Après la victoire,
 gardez ces ports — ils sont désormais ceux de la maison.
 
+### Le raccourcisseur d'URL remplacé
+
+Le bloc nginx `/urlmetadata/` servait le service de 2016 vivant
+dans le conteneur legacy (port 5123). Son successeur
+([michaellaunay/urlshortener](https://github.com/michaellaunay/urlshortener),
+Pyramid 2, mêmes routes et même alphabet — les codes de 2016
+survivent) se déploie en autonome sur le même motif que KuneAgi :
+compte `urlshortener`, `/srv/urlshortener/{app,var,etc}`, unité
+`deploy/systemd/urlshortener.service` de son dépôt, port **5124**
+en cohabitation (le legacy tient 5123), import de l'ancienne base
+par `python -m urlshortener.tools.import_legacy`. La bascule est
+l'upstream nginx `urlmetadataws` : `127.0.0.1:5123` →
+`127.0.0.1:5124`, et l'extinction du conteneur legacy ne dépend
+plus de lui.
+
 ## Premier démarrage et bascule
 
 Les ini livrés sont en **profil réveil** (`novaideo.mail_debug =

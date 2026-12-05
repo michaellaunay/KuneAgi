@@ -565,3 +565,10 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   ``DACE_SOCKET_URL=tcp://127.0.0.1:12346`` through a systemd drop-in
   (requires dace's overridable-socket fix), keeping both stacks alive
   side by side until switchover — and the new ports afterwards.
+
+- **The URL shortener has a successor.** The deployment guide now
+  covers replacing the 2016 in-container service with
+  michaellaunay/urlshortener (standalone, same account-and-/srv
+  pattern, port 5124 while cohabiting, legacy database imported, nginx
+  upstream flipped) - the last tie between the legacy container and
+  the served site dissolves.

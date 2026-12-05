@@ -610,3 +610,10 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   (exige le correctif « socket surchargeable » de dace), les deux
   piles vivant côte à côte jusqu'à la bascule — et les nouveaux ports
   ensuite.
+
+- **Le raccourcisseur d'URL a un successeur.** Le guide de déploiement
+  couvre désormais le remplacement du service de 2016 vivant dans le
+  conteneur par michaellaunay/urlshortener (autonome, même motif
+  compte-et-/srv, port 5124 en cohabitation, base legacy importée,
+  upstream nginx basculé) — le dernier lien entre le conteneur legacy
+  et le site servi se dissout.

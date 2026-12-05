@@ -106,6 +106,21 @@ of its own:
 fix level.) Point the frontend at 5003. After victory, keep these
 ports — they are now the house's.
 
+### The URL shortener replaced
+
+The nginx block `/urlmetadata/` served the 2016 service living in
+the legacy container (port 5123). Its successor
+([michaellaunay/urlshortener](https://github.com/michaellaunay/urlshortener),
+Pyramid 2, same routes and alphabet — the 2016 codes survive)
+deploys standalone on the same pattern as KuneAgi: an
+`urlshortener` account, `/srv/urlshortener/{app,var,etc}`, the
+`deploy/systemd/urlshortener.service` unit from its repository,
+port **5124** while cohabiting (the legacy holds 5123), old
+database imported through `python -m
+urlshortener.tools.import_legacy`. The switchover is the nginx
+upstream `urlmetadataws`: `127.0.0.1:5123` → `127.0.0.1:5124`,
+and turning the legacy container off no longer depends on it.
+
 ## First boot and switchover
 
 The shipped inis are in **wake-up profile** (`novaideo.mail_debug =
