@@ -656,3 +656,8 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   Replayed with a token `pushurl` (success, second destination
   refused then resumed, unreachable host): no occurrence of the token
   in the output.
+
+- **Seventh pass of the counter-audit (2026-12-05).** A wording gap:
+  the guides said the tagging script "never prints a URL", while
+  git's own errors may print one, credentials masked. Wording fixed;
+  no code change.

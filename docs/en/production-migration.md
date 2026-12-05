@@ -167,9 +167,11 @@ Surviving the first real production cycle IS the release event. Then:
    four remote tags back. All these checks bear on every *push*
    destination of the remote (`pushurl` included), and only the
    release tag is sent, whatever `push.followTags` says. The script
-   never prints a URL (a `pushurl` may carry a token): a destination
-   is named "repository, destination N", N being its rank in
-   `git remote get-url --push --all origin`. **Announce the release only on its last line**
+   names each destination by its number ("repository, destination
+   N", N being its rank in
+   `git remote get-url --push --all origin`), since a `pushurl` may
+   carry a token. Git's own errors may still print the URL, with the
+   credentials placed before `@` masked. **Announce the release only on its last line**
    ("published on the four repositories") and exit code 0; after a
    failure, fix and re-run (it is idempotent).
 

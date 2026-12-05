@@ -705,3 +705,9 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   filtre qui masque les identifiants d'URL. Rejoué avec une `pushurl`
   à jeton (succès, refus de la seconde destination puis reprise, hôte
   injoignable) : aucune occurrence du jeton en sortie.
+
+- **Septième passe du contre-audit (05/12/2026).** Écart de
+  formulation : les guides disaient que le script de tags « n'affiche
+  jamais d'URL », alors que les erreurs de git peuvent en afficher
+  une, identifiants masqués. Formulation corrigée ; aucun changement
+  de code.
