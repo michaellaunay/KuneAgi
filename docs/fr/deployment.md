@@ -202,6 +202,26 @@ frontal**, depuis le serveur :
 
 Attendu : `200`. Un `502` = le frontal vise un port sans service.
 
+**Un `200` ne suffit pas pendant la cohabitation** : l'ancienne
+application sert elle aussi `/@@login`, et un frontal resté sur
+l'ancienne instance satisfait ce contrôle. Il faut lire, pour cette
+requête précise, l'upstream réellement contacté. Le journal d'accès
+nginx par défaut ne le donne pas ; l'ajouter (contexte `http` pour le
+format, bloc `server` du site pour le journal), puis
+`nginx -t && systemctl reload nginx` :
+
+    log_format upstream '$time_local "$request" $status -> $upstream_addr';
+    access_log /var/log/nginx/kuneagi-upstream.log upstream;
+
+Rejouer le `curl`, puis :
+
+    tail -n 1 /var/log/nginx/kuneagi-upstream.log
+
+La ligne doit se terminer par `-> 127.0.0.1:5003` en topologie A
+(cohabitation) ou `-> 127.0.0.1:6543` en topologie B. Toute autre
+adresse (le port de l'ancienne pile) = le frontal n'a pas basculé :
+ne pas toucher au DNS.
+
 ## Exploitation
 
 - **Journaux** : `journalctl -u kuneagi-web -u kuneagi-system`.

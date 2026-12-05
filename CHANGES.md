@@ -43,6 +43,12 @@
   topology (A serves on the system port, not 6543) with an HTTP check
   through the frontend before DNS; a code upgrade restarts the ZEO
   server before its clients.
+- Fourth counter-audit pass: ``tools/tag-release.sh`` rejects a
+  local tag that is not a commit, treats an unreadable remote as an
+  error (dry run included) and skips a repository whose remote tag
+  already points at the target. Guides: the pre-DNS check also reads
+  the upstream nginx actually contacted, since the old stack answers
+  200 on the same page.
 - ``etc/zeo-modern.conf`` and ``etc/zodb-modern.conf`` enter the
   repository; the ini template spells out the system-process
   differences; compiled ``.mo`` catalogues are now packaged.

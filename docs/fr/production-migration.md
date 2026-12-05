@@ -135,7 +135,9 @@ Une porte qui échoue → stop, investigation, et au besoin repli
    (A : celui de `kuneagi-system`, 5002 ou 5003 en cohabitation ;
    B : 6543 — tableau dans [`deployment.md`](deployment.md)) et
    vérifier un `200` par une requête HTTP à travers le frontal
-   (`curl --resolve`, même section).
+   (`curl --resolve`, même section) **et**, dans le journal du
+   frontal, que cette requête est partie vers ce port : l'ancienne
+   pile répond 200 elle aussi.
 4. Alors seulement, basculer le DNS vers la nouvelle instance.
 
 ## 7. Rollback
@@ -164,7 +166,9 @@ version. Ensuite :
    `HEAD` des clones voisins, qui a pu avancer. Il ne pousse rien
    avant d'avoir validé les quatre cibles (un tag déjà présent, en
    local ou à distance, doit désigner la cible), s'arrête en erreur
-   sur un push refusé, puis relit les quatre tags distants.
+   sur un push refusé ou un dépôt distant illisible, laisse en place
+   un tag distant déjà posé sur la cible, puis relit les quatre tags
+   distants.
    **N'annoncer la version que sur sa dernière ligne** (« published
    on the four repositories ») et un code de sortie 0 ; après un
    échec, corriger et relancer (il est idempotent).

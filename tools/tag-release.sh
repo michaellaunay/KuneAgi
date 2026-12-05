@@ -8,9 +8,12 @@
 # one has passed for all four repositories:
 #
 #   1. check  — every target commit exists; a tag already present
-#               (locally or on the remote) must point at the target,
-#               else the run stops;
-#   2. push   — any refused push stops the run (non-zero exit);
+#               (locally or on the remote) must point at the target
+#               COMMIT, else the run stops. A remote that cannot be
+#               read is an error, never "no tag there";
+#   2. push   — a repository whose remote tag already points at the
+#               target is left alone (a re-run completes a partial
+#               release); any refused push stops the run;
 #   3. verify — the four remote tags are read back and compared.
 #
 # Usage (from the KuneAgi checkout, siblings in the parent directory):
@@ -30,11 +33,14 @@ TRIO="dace pontus daceui"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-# The commit a tag points at on the remote ('' when absent). An
-# annotated tag is peeled; a lightweight one is taken as is.
+# The object a tag points at on the remote ('' when absent). An
+# annotated tag is peeled; a lightweight one is taken as is. Fails
+# when the remote cannot be read: only a SUCCESSFUL empty listing
+# means "absent".
 remote_target() {  # <dir>
     local refs
-    refs=$(git -C "$1" ls-remote "$REMOTE" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+    refs=$(git -C "$1" ls-remote "$REMOTE" "refs/tags/$TAG" "refs/tags/$TAG^{}") \
+        || return 1
     printf '%s\n' "$refs" | awk -v t="refs/tags/$TAG" '
         $2 == t "^{}" { peeled = $1 }
         $2 == t       { plain = $1 }
@@ -64,11 +70,16 @@ for name in KuneAgi $TRIO; do
     git -C "$dir" fetch --quiet "$REMOTE" || die "$name: fetch from $REMOTE failed"
     git -C "$dir" cat-file -e "$want^{commit}" 2>/dev/null \
         || die "$name: target commit $want is not in $dir"
-    if have=$(git -C "$dir" rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+    # existence first, then the peel: a tag on a tree or a blob does
+    # not peel to a commit and must not pass for "no local tag"
+    if git -C "$dir" rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+        have=$(git -C "$dir" rev-parse --verify --quiet "refs/tags/$TAG^{commit}") \
+            || die "$name: local tag $TAG does not point at a commit"
         [ "$have" = "$want" ] \
             || die "$name: local tag $TAG points at $have, target is $want"
     fi
-    there=$(remote_target "$dir")
+    there=$(remote_target "$dir") \
+        || die "$name: cannot read the tags of $REMOTE"
     [ -z "$there" ] || [ "$there" = "$want" ] \
         || die "$name: $REMOTE already has $TAG at $there, target is $want"
     echo "   $name -> $want"
@@ -82,6 +93,14 @@ fi
 echo "== 2. tag and push"
 for name in KuneAgi $TRIO; do
     dir="${DIR[$name]}"; want="${TARGET[$name]}"
+    there=$(remote_target "$dir") \
+        || die "$name: cannot read the tags of $REMOTE — the release is INCOMPLETE"
+    if [ "$there" = "$want" ]; then
+        # already published at the target (a local annotation that
+        # differs from the remote one would only make the push fail)
+        echo "   $name: $REMOTE already has $TAG at the target, left alone"
+        continue
+    fi
     git -C "$dir" rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null \
         || git -C "$dir" tag -a "$TAG" -m "$MESSAGE" "$want"
     git -C "$dir" push "$REMOTE" "refs/tags/$TAG" \
@@ -91,7 +110,7 @@ done
 echo "== 3. verify the four remote tags"
 status=0
 for name in KuneAgi $TRIO; do
-    there=$(remote_target "${DIR[$name]}")
+    there=$(remote_target "${DIR[$name]}") || there="unreadable"
     if [ "$there" = "${TARGET[$name]}" ]; then
         echo "   ok   $name $TAG -> $there"
     else

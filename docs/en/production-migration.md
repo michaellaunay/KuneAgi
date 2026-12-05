@@ -131,7 +131,9 @@ legacy instance is untouched).
    (A: that of `kuneagi-system`, 5002 or 5003 while cohabiting;
    B: 6543 — table in [`deployment.md`](deployment.md)) and check a
    `200` with an HTTP request through the frontend
-   (`curl --resolve`, same section).
+   (`curl --resolve`, same section) **and**, in the frontend's log,
+   that this request went to that port: the old stack answers 200
+   too.
 4. Only then flip DNS to the new instance.
 
 ## 7. Rollback
@@ -159,8 +161,9 @@ Surviving the first real production cycle IS the release event. Then:
    the sibling clones' `HEAD`, which may have moved. It pushes
    nothing before the four targets are validated (a tag already
    present, locally or on the remote, must point at the target),
-   stops with an error on a refused push, then reads the four remote
-   tags back. **Announce the release only on its last line**
+   stops with an error on a refused push or an unreadable remote,
+   leaves alone a remote tag already on the target, then reads the
+   four remote tags back. **Announce the release only on its last line**
    ("published on the four repositories") and exit code 0; after a
    failure, fix and re-run (it is idempotent).
 

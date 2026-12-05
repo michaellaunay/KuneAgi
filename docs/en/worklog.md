@@ -630,3 +630,11 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   back (replayed on test repositories: normal case, divergent local
   tag, refused push). In topology B, an upgrade now restarts the ZEO
   server before its clients.
+
+- **Fourth pass of the counter-audit (2026-12-05).** Three defects of
+  the tagging script fixed and replayed on test repositories: a local
+  tag laid on a *tree* passed the preliminary check; a failed
+  `ls-remote` counted as "tag absent" (`DRY_RUN` included); two
+  different annotations on the right commit blocked the resume. The
+  pre-DNS check now reads the upstream nginx actually contacted — the
+  old stack answers 200 on the same page.

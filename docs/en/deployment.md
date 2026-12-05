@@ -196,6 +196,25 @@ from the server:
 Expected: `200`. A `502` = the frontend aims at a port with no
 service.
 
+**A `200` is not enough while cohabiting**: the old application
+serves `/@@login` too, and a frontend still aimed at the old instance
+satisfies this check. Read, for that very request, the upstream
+actually contacted. The default nginx access log does not carry it;
+add it (`http` context for the format, the site's `server` block for
+the log), then `nginx -t && systemctl reload nginx`:
+
+    log_format upstream '$time_local "$request" $status -> $upstream_addr';
+    access_log /var/log/nginx/kuneagi-upstream.log upstream;
+
+Replay the `curl`, then:
+
+    tail -n 1 /var/log/nginx/kuneagi-upstream.log
+
+The line must end with `-> 127.0.0.1:5003` in topology A
+(cohabiting) or `-> 127.0.0.1:6543` in topology B. Any other address
+(the old stack's port) = the frontend has not switched: leave DNS
+alone.
+
 ## Operations
 
 - **Journals**: `journalctl -u kuneagi-web -u kuneagi-system`.

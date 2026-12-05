@@ -678,3 +678,12 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   les tags distants (rejoué sur dépôts de test : cas normal, tag
   local divergent, push refusé). En topologie B, une mise à jour
   redémarre désormais le serveur ZEO avant ses clients.
+
+- **Quatrième passe du contre-audit (05/12/2026).** Trois défauts du
+  script de tags corrigés et rejoués sur dépôts de test : un tag
+  local posé sur un *tree* passait le contrôle préalable ; un
+  `ls-remote` en échec valait « tag absent » (y compris en
+  `DRY_RUN`) ; deux annotations différentes sur le bon commit
+  bloquaient la reprise. Le contrôle avant DNS lit désormais
+  l'upstream réellement contacté par nginx — l'ancienne pile répond
+  200 sur la même page.
