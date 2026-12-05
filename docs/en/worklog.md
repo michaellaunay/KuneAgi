@@ -638,3 +638,12 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   different annotations on the right commit blocked the resume. The
   pre-DNS check now reads the upstream nginx actually contacted — the
   old stack answers 200 on the same page.
+
+- **Fifth pass of the counter-audit (2026-12-05).** The pre-DNS probe
+  read the last line of the nginx log, which may belong to another
+  request: it now carries a unique identifier and its own line is
+  read. The tagging script verified the fetch repository while a
+  `pushurl` publishes elsewhere, and let `push.followTags` send other
+  tags: checks, push and final verification bear on every push
+  destination, with `--no-follow-tags`. Nine scenarios replayed on
+  test repositories.

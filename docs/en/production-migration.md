@@ -132,7 +132,8 @@ legacy instance is untouched).
    B: 6543 — table in [`deployment.md`](deployment.md)) and check a
    `200` with an HTTP request through the frontend
    (`curl --resolve`, same section) **and**, in the frontend's log,
-   that this request went to that port: the old stack answers 200
+   that this request — found by its unique identifier, not by the
+   last line — went to that port: the old stack answers 200
    too.
 4. Only then flip DNS to the new instance.
 
@@ -163,7 +164,9 @@ Surviving the first real production cycle IS the release event. Then:
    present, locally or on the remote, must point at the target),
    stops with an error on a refused push or an unreadable remote,
    leaves alone a remote tag already on the target, then reads the
-   four remote tags back. **Announce the release only on its last line**
+   four remote tags back. All these checks bear on every *push*
+   destination of the remote (`pushurl` included), and only the
+   release tag is sent, whatever `push.followTags` says. **Announce the release only on its last line**
    ("published on the four repositories") and exit code 0; after a
    failure, fix and re-run (it is idempotent).
 

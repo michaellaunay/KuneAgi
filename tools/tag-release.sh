@@ -16,6 +16,11 @@
 #               release); any refused push stops the run;
 #   3. verify — the four remote tags are read back and compared.
 #
+# "The remote" always means every PUSH destination of $REMOTE
+# (`git remote get-url --push --all`): with a pushurl, the repository
+# read by fetch is not the one a push publishes to. Only the release
+# tag is sent (--no-follow-tags), whatever push.followTags says.
+#
 # Usage (from the KuneAgi checkout, siblings in the parent directory):
 #   tools/tag-release.sh v2.0.0 <DEPLOYED_KUNEAGI_SHA>
 #   REMOTE=origin PARENT=.. tools/tag-release.sh v2.0.0 <SHA>
@@ -37,9 +42,9 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 # annotated tag is peeled; a lightweight one is taken as is. Fails
 # when the remote cannot be read: only a SUCCESSFUL empty listing
 # means "absent".
-remote_target() {  # <dir>
+remote_target() {  # <dir> <url>
     local refs
-    refs=$(git -C "$1" ls-remote "$REMOTE" "refs/tags/$TAG" "refs/tags/$TAG^{}") \
+    refs=$(git -C "$1" ls-remote "$2" "refs/tags/$TAG" "refs/tags/$TAG^{}") \
         || return 1
     printf '%s\n' "$refs" | awk -v t="refs/tags/$TAG" '
         $2 == t "^{}" { peeled = $1 }
@@ -47,7 +52,12 @@ remote_target() {  # <dir>
         END { print (peeled != "" ? peeled : plain) }'
 }
 
-declare -A DIR TARGET
+# Every destination a push to $REMOTE publishes to, one per line.
+push_urls() {  # <dir>
+    git -C "$1" remote get-url --push --all "$REMOTE"
+}
+
+declare -A DIR TARGET URLS
 DIR[KuneAgi]="."
 TARGET[KuneAgi]=$(git rev-parse --verify --quiet "$KUNEAGI_REF^{commit}") \
     || die "KuneAgi: $KUNEAGI_REF is not a commit of this checkout"
@@ -78,10 +88,14 @@ for name in KuneAgi $TRIO; do
         [ "$have" = "$want" ] \
             || die "$name: local tag $TAG points at $have, target is $want"
     fi
-    there=$(remote_target "$dir") \
-        || die "$name: cannot read the tags of $REMOTE"
-    [ -z "$there" ] || [ "$there" = "$want" ] \
-        || die "$name: $REMOTE already has $TAG at $there, target is $want"
+    URLS[$name]=$(push_urls "$dir") && [ -n "${URLS[$name]}" ] \
+        || die "$name: $REMOTE has no push destination"
+    while IFS= read -r url; do
+        there=$(remote_target "$dir" "$url") \
+            || die "$name: cannot read the tags of $url"
+        [ -z "$there" ] || [ "$there" = "$want" ] \
+            || die "$name: $url already has $TAG at $there, target is $want"
+    done <<< "${URLS[$name]}"
     echo "   $name -> $want"
 done
 
@@ -93,30 +107,34 @@ fi
 echo "== 2. tag and push"
 for name in KuneAgi $TRIO; do
     dir="${DIR[$name]}"; want="${TARGET[$name]}"
-    there=$(remote_target "$dir") \
-        || die "$name: cannot read the tags of $REMOTE — the release is INCOMPLETE"
-    if [ "$there" = "$want" ]; then
-        # already published at the target (a local annotation that
-        # differs from the remote one would only make the push fail)
-        echo "   $name: $REMOTE already has $TAG at the target, left alone"
-        continue
-    fi
-    git -C "$dir" rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null \
-        || git -C "$dir" tag -a "$TAG" -m "$MESSAGE" "$want"
-    git -C "$dir" push "$REMOTE" "refs/tags/$TAG" \
-        || die "$name: push of $TAG refused — the release is INCOMPLETE"
+    while IFS= read -r url; do
+        there=$(remote_target "$dir" "$url") \
+            || die "$name: cannot read the tags of $url — the release is INCOMPLETE"
+        if [ "$there" = "$want" ]; then
+            # already published at the target (a local annotation that
+            # differs from the remote one would only make the push fail)
+            echo "   $name: $url already has $TAG at the target, left alone"
+            continue
+        fi
+        git -C "$dir" rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null \
+            || git -C "$dir" tag -a "$TAG" -m "$MESSAGE" "$want"
+        git -C "$dir" push --no-follow-tags "$url" "refs/tags/$TAG" \
+            || die "$name: push of $TAG to $url refused — the release is INCOMPLETE"
+    done <<< "${URLS[$name]}"
 done
 
-echo "== 3. verify the four remote tags"
+echo "== 3. verify the remote tags, on every push destination"
 status=0
 for name in KuneAgi $TRIO; do
-    there=$(remote_target "${DIR[$name]}") || there="unreadable"
-    if [ "$there" = "${TARGET[$name]}" ]; then
-        echo "   ok   $name $TAG -> $there"
-    else
-        echo "   FAIL $name $TAG -> ${there:-absent} (target ${TARGET[$name]})" >&2
-        status=1
-    fi
+    while IFS= read -r url; do
+        there=$(remote_target "${DIR[$name]}" "$url") || there="unreadable"
+        if [ "$there" = "${TARGET[$name]}" ]; then
+            echo "   ok   $name $TAG -> $there  ($url)"
+        else
+            echo "   FAIL $name $TAG -> ${there:-absent} (target ${TARGET[$name]}, $url)" >&2
+            status=1
+        fi
+    done <<< "${URLS[$name]}"
 done
 [ "$status" = 0 ] || die "remote tags do not match: do NOT announce $TAG"
 echo "$TAG is published on the four repositories at the deployed commits."

@@ -687,3 +687,12 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   bloquaient la reprise. Le contrôle avant DNS lit désormais
   l'upstream réellement contacté par nginx — l'ancienne pile répond
   200 sur la même page.
+
+- **Cinquième passe du contre-audit (05/12/2026).** La sonde avant DNS
+  lisait la dernière ligne du journal nginx, qui peut être celle d'une
+  autre requête : elle porte désormais un identifiant unique et l'on
+  lit sa propre ligne. Le script de tags vérifiait le dépôt de
+  lecture alors qu'un `pushurl` publie ailleurs, et laissait
+  `push.followTags` envoyer d'autres tags : contrôles, push et
+  vérification finale portent sur chaque destination de push, avec
+  `--no-follow-tags`. Neuf scénarios rejoués sur dépôts de test.

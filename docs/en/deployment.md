@@ -206,14 +206,21 @@ the log), then `nginx -t && systemctl reload nginx`:
     log_format upstream '$time_local "$request" $status -> $upstream_addr';
     access_log /var/log/nginx/kuneagi-upstream.log upstream;
 
-Replay the `curl`, then:
+Replay the probe **with a unique identifier**, and read the line of
+*that* request — never the last one in the log: the frontend also
+serves `/urlmetadata/` and real traffic, which interleave within the
+same second.
 
-    tail -n 1 /var/log/nginx/kuneagi-upstream.log
+    probe="probe-$(date +%s)-$RANDOM"
+    curl -sS -o /dev/null -w '%{http_code}\n' \
+        --resolve <domain>:443:127.0.0.1 "https://<domain>/@@login?probe=$probe"
+    grep -F "probe=$probe" /var/log/nginx/kuneagi-upstream.log
 
-The line must end with `-> 127.0.0.1:5003` in topology A
-(cohabiting) or `-> 127.0.0.1:6543` in topology B. Any other address
-(the old stack's port) = the frontend has not switched: leave DNS
-alone.
+Exactly one line must come out, with status `200` and, at its end,
+`-> 127.0.0.1:5003` in topology A (cohabiting) or
+`-> 127.0.0.1:6543` in topology B. No line = the probe did not go
+through this frontend; any other address (the old stack's port) = the
+frontend has not switched. Either way, leave DNS alone.
 
 ## Operations
 

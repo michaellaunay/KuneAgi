@@ -213,14 +213,22 @@ format, bloc `server` du site pour le journal), puis
     log_format upstream '$time_local "$request" $status -> $upstream_addr';
     access_log /var/log/nginx/kuneagi-upstream.log upstream;
 
-Rejouer le `curl`, puis :
+Rejouer la sonde **avec un identifiant unique**, et lire la ligne de
+*cette* requête — jamais la dernière du journal : le frontal sert
+aussi `/urlmetadata/` et le trafic réel, qui s'intercalent dans la
+même seconde.
 
-    tail -n 1 /var/log/nginx/kuneagi-upstream.log
+    probe="probe-$(date +%s)-$RANDOM"
+    curl -sS -o /dev/null -w '%{http_code}\n' \
+        --resolve <domaine>:443:127.0.0.1 "https://<domaine>/@@login?probe=$probe"
+    grep -F "probe=$probe" /var/log/nginx/kuneagi-upstream.log
 
-La ligne doit se terminer par `-> 127.0.0.1:5003` en topologie A
-(cohabitation) ou `-> 127.0.0.1:6543` en topologie B. Toute autre
-adresse (le port de l'ancienne pile) = le frontal n'a pas basculé :
-ne pas toucher au DNS.
+Une seule ligne doit sortir, avec le statut `200` et, en fin de
+ligne, `-> 127.0.0.1:5003` en topologie A (cohabitation) ou
+`-> 127.0.0.1:6543` en topologie B. Aucune ligne = la sonde n'est pas
+passée par ce frontal ; toute autre adresse (le port de l'ancienne
+pile) = le frontal n'a pas basculé. Dans les deux cas, ne pas toucher
+au DNS.
 
 ## Exploitation
 
