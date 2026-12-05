@@ -617,3 +617,29 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   compte-et-/srv, port 5124 en cohabitation, base legacy importée,
   upstream nginx basculé) — le dernier lien entre le conteneur legacy
   et le site servi se dissout.
+
+- **Audit de décembre, bascule pyproject, mise à jour des
+  bibliothèques (05/12/2026).** Un audit complet
+  (`docs/{fr,en}/audit-2026-12.md`) a mesuré la pile de juillet :
+  suite 137/137, mais 72 vulnérabilités connues sur 8 paquets
+  épinglés, une recette d'installation en trois exemplaires et le trio
+  installé depuis des masters flottants. Le packaging passe à un
+  `pyproject.toml` PEP 621 avec `uv.lock` comme unique source
+  d'épinglage (commits git compris) ; `constraints-modern.txt` et
+  `tox.ini` disparaissent, `setup.py` reste comme simple relais legacy
+  pour le golden master, et `tools/bootstrap-modern.sh` comme le
+  workflow `py312-tests` construisent depuis le verrou. 48 paquets
+  montés, 10 retirés : 3 avis résiduels (setuptools, retenu `<81` par
+  deform 3 / pyramid 1.10). Pyramid 2 (substanced) et graphene 3
+  restent retenus. Deux défauts corrigés et gardés : les aperçus d'URL
+  levaient `AttributeError` sur tout `metadata_parser` moderne, et
+  quatre gardes `NotImplemented` échouaient en Python 3.14. Suite
+  139/139 (89 + 50) sur construction vierge ; verte aussi en 3.13 et
+  3.14. La livraison jamais déployée `kuneagi-migre-20260821` a été
+  re-vérifiée sur copies (répétition PASSÉE, recensement identique ;
+  boot réel HTTP 200) et son journal mis à jour : les trois minuteries
+  sont désormais échues et se déclenchent au premier boot sans
+  courrier sortant, et ses données sont le gel du 20/08. Les constats
+  de sécurité (sérialiseur pickle de session, accès GraphQL, liaison
+  SSO par courriel…) sont consignés comme décisions ouvertes, non
+  corrigés.

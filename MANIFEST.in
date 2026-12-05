@@ -1,4 +1,8 @@
 include *.txt *.ini *.cfg *.md
+include pyproject.toml uv.lock
+recursive-include deploy *.service
+recursive-include etc *.example
+recursive-include tools *.py *.sh
 recursive-include novaideo *.ico *.png *.css *.gif *.jpg *.pt *.txt *.mak *.mako *.js *.html *.xml
 include *.bash
 include *.conf
@@ -26,6 +30,7 @@ recursive-include novaideo *.markdown
 recursive-include novaideo *.md
 recursive-include novaideo *.otf
 recursive-include novaideo *.po
+recursive-include novaideo *.mo
 recursive-include novaideo *.pot
 recursive-include novaideo *.rb
 recursive-include novaideo *.robot

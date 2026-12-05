@@ -16,6 +16,12 @@ src/
 tmp/
 var/
 
+# modern stack (uv.lock IS committed: it is the pin set)
+.venv*/
+.uv/
+build/
+dist/
+
 # Delivery artifacts (patches, archives) — apply/extract them, never commit them
 *.patch
 *.diff

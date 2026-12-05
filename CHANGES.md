@@ -1,6 +1,29 @@
 # Changelog
 
 ## Unreleased
+### pyproject, uv.lock and library upgrade - 2026-12-05
+- Packaging moves to a PEP 621 ``pyproject.toml``; ``uv.lock`` is the
+  only source of pins and now locks the git commits of the trio and
+  satellites too. ``constraints-modern.txt``, ``tox.ini`` and the
+  empty ``requirements.txt`` are removed; ``setup.py`` remains as a
+  legacy-only shim for the Python 3.6 golden master.
+  ``tools/bootstrap-modern.sh`` runs ``uv sync --locked``
+  (``SIBLINGS=0`` for a deployment) and the ``py312-tests`` workflow
+  builds through it.
+- 48 dependencies upgraded, 10 dropped (gunicorn, profilehooks,
+  ZODB3, the at-rest encryption layer - now the optional
+  ``encryption`` extra): known advisories go from 72 to 3. Held on
+  purpose: pyramid 1.10.8 (substanced), the graphene-1 stack,
+  setuptools < 81.
+- Fixed: URL previews raised ``AttributeError`` with every modern
+  ``metadata_parser`` (guarded by ``UrlMetadataTests``); four
+  ``NotImplemented`` guards in the comment process failed on
+  Python 3.14. Suite 139/139 (89+50); also green on 3.13 and 3.14.
+- ``etc/zeo-modern.conf`` and ``etc/zodb-modern.conf`` enter the
+  repository; the ini template spells out the system-process
+  differences; compiled ``.mo`` catalogues are now packaged.
+- ``docs/{en,fr}/audit-2026-12.md``: full audit, including the open
+  application-security findings.
 ### Clean server deployment - 2026-08-21
 - ``deploy/systemd/`` ships three hardened units (zeo, web, system)
   and ``docs/{en,fr}/deployment.md`` describes the clean layout that

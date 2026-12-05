@@ -6,7 +6,7 @@
 stack rebuilds from scratch and its certified suite stays green — and
 the same working tree now runs on **Python 3.12** (phase 3, milestones
 M0→M5 complete, including a migration rehearsal on a real production
-copy). The suite has since grown from 29 to **128 tests** through a
+copy). The suite has since grown from 29 to **139 tests** through a
 characterisation campaign that pinned the five process families of the
 platform's social contract (question, person, invitation, registration,
 report/moderation), then conducted BOTH moderation ballots to their
@@ -30,7 +30,7 @@ Intellectual property: the KuneAgi-specific developments are copyright **Cosmopo
 
 The `master` branch is **dual-stack**: the certified legacy container
 (Python 3.6-era buildout) and the modern Python 3.12 harness
-(`tox.ini`, `constraints-modern.txt`, `tools/bootstrap-modern.sh`)
+(`pyproject.toml`, `uv.lock`, `tools/bootstrap-modern.sh`)
 live in the same tree and are both exercised by the CI on every push;
 see [`docs/en/modern-harness.md`](docs/en/modern-harness.md), the
 [roadmap](#roadmap--planned-updates) below and `CHANGES.md`.

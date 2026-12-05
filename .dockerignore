@@ -15,3 +15,7 @@ parts
 src
 tmp
 var
+.venv*
+.uv
+*.tar.gz
+*.tar.gz.orig

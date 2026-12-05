@@ -46,7 +46,13 @@ unités, tout se résout sans modification.
     sudo -u kuneagi git clone https://github.com/michaellaunay/KuneAgi.git \
             /srv/kuneagi/app
     sudo -u kuneagi git -C /srv/kuneagi/app reset --hard <SHA_ÉPINGLÉ>
-    sudo -u kuneagi bash -c 'cd /srv/kuneagi/app && bash tools/bootstrap-modern.sh'
+    sudo -u kuneagi bash -c 'cd /srv/kuneagi/app && SIBLINGS=0 bash tools/bootstrap-modern.sh'
+
+    #    (bootstrap construit app/.venv312 depuis pyproject.toml +
+    #    uv.lock : le commit KuneAgi épinglé fixe toutes les
+    #    dépendances, commits git du trio compris. Il utilise uv, et en
+    #    installe une copie privée dans app/.uv/ si l'hôte n'en a pas.
+    #    SIBLINGS=0 = strictement les commits verrouillés.)
 
     # 3. Les données et la configuration (depuis la livraison de
     #    migration kuneagi-migre-YYYYMMDD : son var/ et son etc/
@@ -145,7 +151,7 @@ En frontal : nginx (ou varnish) porte le TLS et proxifie vers
 
       sudo -u kuneagi git -C /srv/kuneagi/app fetch origin
       sudo -u kuneagi git -C /srv/kuneagi/app reset --hard <NOUVEAU_SHA>
-      sudo -u kuneagi bash -c 'cd /srv/kuneagi/app && bash tools/bootstrap-modern.sh'
+      sudo -u kuneagi bash -c 'cd /srv/kuneagi/app && SIBLINGS=0 bash tools/bootstrap-modern.sh'
       systemctl restart kuneagi-system kuneagi-web
 
 - **Sauvegardes** (quotidien, cron ou timer systemd, compte kuneagi) :

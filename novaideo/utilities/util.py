@@ -369,6 +369,26 @@ def get_data_extractor(site_name):
     return site_id, DATA_EXTRACTORS.get(site_id, None)
 
 
+def _url_metadata_value(url_metadata, field, default=None):
+    """One metadata value, whatever the metadata_parser generation.
+
+    The 2017 pin exposes ``MetadataParser.get_metadata``; from 0.10 on
+    the lookup lives on ``parsed_result.get_metadatas`` and returns the
+    values per source — Open Graph first, as the historical default.
+    """
+    getter = getattr(url_metadata, 'get_metadata', None)
+    if getter is not None:
+        return getter(field, default)
+
+    found = url_metadata.parsed_result.get_metadatas(field) or {}
+    for source in ('og', 'dc', 'meta', 'page', 'twitter'):
+        for value in found.get(source) or ():
+            if value:
+                return value
+
+    return default
+
+
 def extract_urls_metadata(urls, save_images=False):
     results = []
     for url in urls:
@@ -383,9 +403,9 @@ def extract_urls_metadata(urls, save_images=False):
             continue
         result = {
             'url': url,
-            'title': url_metadata.get_metadata('title'),
-            'description': url_metadata.get_metadata('description', ''),
-            'site_name': url_metadata.get_metadata('site_name'),
+            'title': _url_metadata_value(url_metadata, 'title'),
+            'description': _url_metadata_value(url_metadata, 'description', ''),
+            'site_name': _url_metadata_value(url_metadata, 'site_name'),
             'image_url': None,
             'image': None,
             'domain': get_url_domain(url)
@@ -405,7 +425,7 @@ def extract_urls_metadata(urls, save_images=False):
             result['description'] = result['description'][:500] + '...'
 
         try:
-            image = url_metadata.get_metadata('image')
+            image = _url_metadata_value(url_metadata, 'image')
             if save_images and image:
                 buf = io.BytesIO(urllib.request.urlopen(
                     image).read())

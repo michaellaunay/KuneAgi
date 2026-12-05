@@ -185,3 +185,46 @@ class TextUrlsFormatTests(unittest.TestCase):
         self.assertEqual(text_without, '<p></p>')
         self.assertIn('href="http://exemple.org/x"', formatted)
         self.assertIn('class="emoji-container"', formatted)
+
+
+class UrlMetadataTests(unittest.TestCase):
+    """URL previews across metadata_parser generations (2026-12 fix).
+
+    ``extract_urls_metadata`` called ``MetadataParser.get_metadata``,
+    an API the modern releases no longer carry: every preview raised
+    ``AttributeError`` on the modern stack. The lookup now goes through
+    ``_url_metadata_value``; a local page keeps the test off the
+    network.
+    """
+
+    PAGE = (b'<html><head><title>Page title</title>'
+            b'<meta property="og:title" content="OG title">'
+            b'<meta property="og:site_name" content="Example">'
+            b'<meta name="description" content="Plain description">'
+            b'</head><body><p>x</p></body></html>')
+
+    def _page_url(self):
+        import os
+        import tempfile
+        handle, path = tempfile.mkstemp(suffix='.html')
+        os.write(handle, self.PAGE)
+        os.close(handle)
+        self.addCleanup(os.remove, path)
+        return 'file://' + path
+
+    def test_preview_reads_the_page_metadata(self):
+        from novaideo.utilities.util import extract_urls_metadata
+        results = extract_urls_metadata([self._page_url()])
+        self.assertEqual(len(results), 1)
+        preview = results[0]
+        self.assertEqual(preview['title'], 'OG title')
+        self.assertEqual(preview['description'], 'Plain description...')
+        self.assertEqual(preview['site_name'], 'Example')
+        self.assertIsNone(preview['image'])
+
+    def test_missing_field_falls_back_to_the_default(self):
+        import metadata_parser
+        from novaideo.utilities.util import _url_metadata_value
+        parsed = metadata_parser.MetadataParser(html=self.PAGE)
+        self.assertIsNone(_url_metadata_value(parsed, 'image'))
+        self.assertEqual(_url_metadata_value(parsed, 'image', ''), '')

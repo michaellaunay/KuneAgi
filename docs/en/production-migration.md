@@ -45,10 +45,14 @@ The supporting artifacts referenced here are in the repository:
    cd KuneAgi && tools/bootstrap-modern.sh
    ```
 
-   **Pin the target.** Record the four commit shas in the migration
-   journal — the build is a valid target only when both CI floors are
-   green at those commits AND the full characterisation suite (128
-   tests) passes locally on the fresh build, in its two halves (the
+   **Pin the target.** Since December 2026 `uv.lock` pins the whole
+   stack, the trio's git commits included: record the KuneAgi commit
+   (and, for the record, the three shas `uv.lock` holds) in the
+   migration journal. On the target host build with `SIBLINGS=0`
+   (strictly the locked commits). The build is a valid target only
+   when both CI floors are green at that commit AND the full
+   characterisation suite (139 tests, 89 + 50) passes locally on the
+   fresh build, in its two halves (the
    exact `-m` filters are in
    [`modern-harness.md`](modern-harness.md)). This proves the target
    BEFORE any production data is involved. After the merge-back to the
@@ -59,8 +63,11 @@ The supporting artifacts referenced here are in the repository:
    edit: secrets, public URL, `mail.default_sender`, languages. Keep
    `tm.annotate_user = false` (not optional on the modern stack) and
    keep the **wake-up profile block** as shipped for now
-   (`pyramid_mailer.debug` → `var/mail-out/`, `sms.service` →
-   `DummySMSService`).
+   (`novaideo.mail_debug = true` → `var/mail-out/`, `sms.service` →
+   `DummySMSService`). The system process runs from a copy of that
+   file — the template lists its three differences — and
+   `etc/zeo-modern.conf` / `etc/zodb-modern.conf` serve the ZEO
+   topology.
 
 ## 3. Drop the data in
 
@@ -98,7 +105,7 @@ legacy instance is untouched).
 ## 6. Switch to the real profile
 
 1. Edit `etc/production.ini`: remove/comment the wake-up block —
-   real SMTP settings replace `pyramid_mailer.debug`, the real SMS
+   `novaideo.mail_debug = false` and the real SMTP settings, the real SMS
    service replaces the sink.
 2. Restart; smoke-check one outbound mail on a controlled account.
 3. Flip DNS/proxy to the new instance.

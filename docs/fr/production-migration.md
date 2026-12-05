@@ -45,11 +45,15 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    cd KuneAgi && tools/bootstrap-modern.sh
    ```
 
-   **Épingler la cible.** Consigner les quatre shas de commit au
-   journal de migration — la construction n'est une cible valide que
-   si les deux étages de CI sont verts à ces commits ET si la suite de
-   caractérisation complète (128 tests) passe localement sur la
-   construction fraîche, en ses deux moitiés (les filtres `-m` exacts
+   **Épingler la cible.** Depuis décembre 2026, `uv.lock` épingle
+   toute la pile, commits git du trio compris : consigner au journal
+   de migration le commit KuneAgi (et, pour mémoire, les trois shas
+   que porte `uv.lock`). Sur l'hôte cible, construire avec
+   `SIBLINGS=0` (strictement les commits verrouillés). La
+   construction n'est une cible valide que si les deux étages de CI
+   sont verts à ce commit ET si la suite de caractérisation complète
+   (139 tests, 89 + 50) passe localement sur la construction fraîche,
+   en ses deux moitiés (les filtres `-m` exacts
    sont dans [`modern-harness.md`](modern-harness.md)). Cela prouve la
    cible AVANT toute donnée de production. Après le merge-back vers
    l'organisation `ecreall`, substituer les URLs `ecreall/...` — les
@@ -59,8 +63,11 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    éditer : secrets, URL publique, `mail.default_sender`, langues.
    Garder `tm.annotate_user = false` (non optionnel sur la pile
    moderne) et garder pour l'instant le **bloc du profil de réveil**
-   tel que livré (`pyramid_mailer.debug` → `var/mail-out/`,
-   `sms.service` → `DummySMSService`).
+   tel que livré (`novaideo.mail_debug = true` → `var/mail-out/`,
+   `sms.service` → `DummySMSService`). Le processus système tourne
+   sur une copie de ce fichier — le gabarit liste ses trois
+   différences — et `etc/zeo-modern.conf` / `etc/zodb-modern.conf`
+   servent la topologie ZEO.
 
 ## 3. Poser les données
 
@@ -100,7 +107,7 @@ Une porte qui échoue → stop, investigation, et au besoin repli
 ## 6. Basculer sur le profil réel
 
 1. Éditer `etc/production.ini` : retirer/commenter le bloc de réveil —
-   les réglages SMTP réels remplacent `pyramid_mailer.debug`, le
+   `novaideo.mail_debug = false` et les réglages SMTP réels, le
    service SMS réel remplace le puits.
 2. Redémarrer ; contrôle de fumée d'un mail sortant sur un compte
    maîtrisé.

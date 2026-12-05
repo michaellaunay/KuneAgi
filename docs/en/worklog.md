@@ -572,3 +572,26 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   pattern, port 5124 while cohabiting, legacy database imported, nginx
   upstream flipped) - the last tie between the legacy container and
   the served site dissolves.
+
+- **December audit, pyproject switch, library upgrade (2026-12-05).**
+  A full audit (`docs/{en,fr}/audit-2026-12.md`) measured the July
+  stack: suite 137/137, but 72 known vulnerabilities across 8 pinned
+  packages, an install recipe in three copies and the trio installed
+  from floating masters. Packaging moves to a PEP 621
+  `pyproject.toml` with `uv.lock` as the only source of pins (git
+  commits included); `constraints-modern.txt` and `tox.ini` go,
+  `setup.py` stays as a legacy-only shim for the golden master, and
+  `tools/bootstrap-modern.sh` plus the `py312-tests` workflow build
+  from the lock. 48 packages upgraded, 10 removed: 3 advisories left
+  (setuptools, held `<81` by deform 3 / pyramid 1.10). Pyramid 2
+  (substanced) and graphene 3 remain held. Two defects fixed and
+  guarded: URL previews raised `AttributeError` on every modern
+  `metadata_parser`, and four `NotImplemented` guards failed on Python
+  3.14. Suite 139/139 (89 + 50) on a from-scratch build; green on 3.13
+  and 3.14 as well. The never-deployed delivery
+  `kuneagi-migre-20260821` was re-verified on copies (rehearsal
+  PASSED, identical census; real boot HTTP 200) and its journal
+  updated: the three timers are now overdue and fire on first boot
+  with no outbound mail, and its data is the 08-20 freeze. Security
+  findings (session pickle serializer, GraphQL access, SSO e-mail
+  linking…) are recorded as open decisions, not fixed.

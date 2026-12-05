@@ -8,13 +8,15 @@ Three layers, all versioned:
    `testing.py`) are dual-stack: they first take the historical path,
    and only fall back (mailer override, fresh storage) on the modern
    configuration conflict. The same working tree serves both stacks.
-2. **Isolated, reproducible runs**: each repo ships `tox.ini` +
-   `constraints-modern.txt` + a `py312-tests` workflow — what the CI
-   executes, installing the trio from their git masters.
-3. **The integrated development environment** — this document. For
-   cross-repo work (the M5+ daily routine), tox's git-master installs
-   are wrong: you want the sibling checkouts *editable*. That is what
-   `tools/bootstrap-modern.sh` rebuilds:
+2. **One lock for every pin**: `pyproject.toml` (PEP 621) declares
+   the dependencies and `uv.lock` pins them all — PyPI releases *and*
+   the git commits of the trio and satellites. A given KuneAgi commit
+   always rebuilds the same environment; the `py312-tests` workflow
+   builds it exactly as a deployment does (`SIBLINGS=0`).
+3. **The integrated development environment** — this document.
+   `tools/bootstrap-modern.sh` runs `uv sync --locked` into
+   `.venv312`, then, for cross-repo work, overlays the sibling
+   checkouts *editable* over the locked commits:
 
 ```bash
 git clone git@github.com:michaellaunay/dace.git
@@ -26,35 +28,42 @@ tools/bootstrap-modern.sh
 .venv312/bin/python -m zope.testrunner --test-path=. -s novaideo
 ```
 
-Siblings present → editable installs; absent → git masters. The script
-ends by running `tools/patch_graphql1_py312.py` (the GraphQL schema is
-graphene-1-era; the tool ports the installed era stack — idempotent).
+Siblings present → editable overlays; absent (or `SIBLINGS=0`) → the
+commits locked in `uv.lock`. The script ends by running
+`tools/patch_graphql1_py312.py` (the GraphQL schema is graphene-1-era;
+the tool ports the installed era stack — idempotent). `uv` is taken
+from `PATH`; without it the script installs a private copy in `.uv/`.
 
 The legacy twin is unchanged: `./run.sh test -s novaideo` runs the
-certified 2017 container. Both must stay green.
+certified 2017 container (it still reads `setup.py`, kept as a
+legacy-only shim). Both must stay green.
 
-## Hardening (CI repair, 2026-07-16)
+## Dependency discipline (pyproject + uv, 2026-12-05)
 
-A cold resolver on the runners exposed what long-lived venvs masked;
-the install discipline is now:
-
-- **every** pip line runs under `constraints-modern.txt` (upstream
-  drift caged — e.g. substanced `1.0.post1` pulling pyramid 2.1);
-- `graphql-wsgi` is requested **by bare name**: the constraint carries
-  the pinned source URL (requesting the URL directly conflicts with
-  the sha-pinned constraint);
-- the era graphene stack is installed explicitly
-  (`graphene==1.4.2 graphql-core==1.1 graphql-relay==0.4.5`,
-  promise on its era pin `2.0.2`), then
-  `tools/patch_graphql1_py312.py` ports it **in place — promise
-  included**;
-- the packages to port are located through `sysconfig` **without
+- **`uv.lock` is the only source of pins.** It replaces
+  `constraints-modern.txt` and `tox.ini`; nothing is installed
+  outside it (`uv sync --locked` fails if the lock lags
+  `pyproject.toml`).
+- **Moving pins is a deliberate act**: `uv lock --upgrade` (everything
+  allowed), or `uv lock --upgrade-package ecreall-dace` to advance one
+  git head. Re-run the suite, commit `uv.lock`.
+- **Held back on purpose** (see the comments in `pyproject.toml`):
+  `pyramid<2` (substanced), the graphene-1 quartet
+  (`graphene==1.4.2 graphql-core==1.1 graphql-relay==0.4.5
+  promise<2.1`, ported in place — promise included), and
+  `setuptools<81` (pulled by deform 3; pyramid 1.10 needs
+  `pkg_resources` at run time).
+- **Git sources are direct references** in `pyproject.toml`
+  (`ecreall_dace @ git+https://…`): PyPI's 2017 `ecreall_*` releases
+  and the withdrawn `graphql-wsgi` can never be picked by accident.
+- `[tool.uv] link-mode = "copy"`: the graphene port rewrites installed
+  files, which must not be links into uv's shared cache.
+- The packages to port are located through `sysconfig` **without
   importing them** (importing crashes before the port: the bootstrap
-  paradox);
-- `lxml` is a declared requirement of `novaideo` (bs4's parser);
-- on the legacy side, `graphql-wsgi` sits in the requires
-  **conditionally** (`sys.version_info < (3,7)`): that requirement is
-  how the buildout finds the era egg in its cache.
+  paradox).
+- On the legacy side, `setup.py` keeps the 2017 metadata (including
+  `graphql-wsgi`, which is how the buildout finds the era egg in its
+  cache) and defers to `pyproject.toml` on Python ≥ 3.7.
 
 ## Writing behaviour-level tests (campaign idioms)
 

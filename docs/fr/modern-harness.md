@@ -9,13 +9,16 @@ Trois étages, tous versionnés :
    historique, et ne se replient (mailer direct, stockage frais) que
    sur le conflit de configuration moderne. Le même arbre de travail
    sert les deux piles.
-2. **Les runs isolés et reproductibles** : chaque dépôt embarque
-   `tox.ini` + `constraints-modern.txt` + un workflow `py312-tests` —
-   ce que la CI exécute, en installant le trio depuis ses masters git.
-3. **L'environnement de développement intégré** — ce document. Pour le
-   travail inter-dépôts (le quotidien de M5 et au-delà), les installs
-   git de tox ne conviennent pas : il faut les checkouts frères en
-   *editable*. C'est ce que reconstruit `tools/bootstrap-modern.sh` :
+2. **Un seul verrou pour tous les épinglages** : `pyproject.toml`
+   (PEP 621) déclare les dépendances et `uv.lock` les épingle toutes —
+   versions PyPI *et* commits git du trio et des satellites. Un commit
+   KuneAgi donné reconstruit toujours le même environnement ; le
+   workflow `py312-tests` le construit exactement comme un
+   déploiement (`SIBLINGS=0`).
+3. **L'environnement de développement intégré** — ce document.
+   `tools/bootstrap-modern.sh` lance `uv sync --locked` dans
+   `.venv312` puis, pour le travail inter-dépôts, superpose les
+   checkouts frères en *editable* aux commits verrouillés :
 
 ```bash
 git clone git@github.com:michaellaunay/dace.git
@@ -27,34 +30,45 @@ tools/bootstrap-modern.sh
 .venv312/bin/python -m zope.testrunner --test-path=. -s novaideo
 ```
 
-Frères présents → installs editable ; absents → masters git. Le script
-se clôt sur `tools/patch_graphql1_py312.py` (le schéma GraphQL est
-d'ère graphene 1 ; l'outil porte la pile d'époque installée —
-idempotent).
+Frères présents → superposition editable ; absents (ou `SIBLINGS=0`)
+→ les commits verrouillés dans `uv.lock`. Le script se clôt sur
+`tools/patch_graphql1_py312.py` (le schéma GraphQL est d'ère
+graphene 1 ; l'outil porte la pile d'époque installée — idempotent).
+`uv` est pris dans le `PATH` ; à défaut le script en installe une
+copie privée dans `.uv/`.
 
 Le jumeau legacy est inchangé : `./run.sh test -s novaideo` lance le
-conteneur certifié de 2017. Les deux doivent rester verts.
+conteneur certifié de 2017 (il lit toujours `setup.py`, conservé comme
+simple relais legacy). Les deux doivent rester verts.
 
-## Durcissement (réparation CI, 16/07/2026)
+## Discipline des dépendances (pyproject + uv, 05/12/2026)
 
-Un résolveur à froid sur les runners a exposé ce que les venvs au long
-cours masquaient ; la discipline d'installation est désormais :
-
-- **chaque** ligne pip tourne sous `constraints-modern.txt` (dérive
-  amont muselée — ex. substanced `1.0.post1` tirant pyramid 2.1) ;
-- `graphql-wsgi` se demande **par nom nu** : la contrainte porte l'URL
-  source épinglée (demander l'URL directement entre en conflit avec la
-  contrainte au sha) ;
-- la pile graphene d'époque s'installe explicitement
-  (`graphene==1.4.2 graphql-core==1.1 graphql-relay==0.4.5`, promise
-  à son pin d'époque `2.0.2`), puis `tools/patch_graphql1_py312.py`
-  la porte **en place — promise compris** ;
-- les paquets à porter se localisent via `sysconfig` **sans les
-  importer** (l'import crashe avant portage : paradoxe d'amorçage) ;
-- `lxml` est un requirement déclaré de `novaideo` (parseur de bs4) ;
-- côté legacy, `graphql-wsgi` figure aux requires
-  **conditionnellement** (`sys.version_info < (3,7)`) : ce requirement
-  est ce qui fait trouver au buildout son egg d'époque dans le cache.
+- **`uv.lock` est l'unique source d'épinglage.** Il remplace
+  `constraints-modern.txt` et `tox.ini` ; rien ne s'installe en dehors
+  (`uv sync --locked` échoue si le verrou est en retard sur
+  `pyproject.toml`).
+- **Bouger un épinglage est un acte délibéré** : `uv lock --upgrade`
+  (tout ce qui est permis), ou `uv lock --upgrade-package
+  ecreall-dace` pour avancer une seule tête git. Rejouer la suite,
+  committer `uv.lock`.
+- **Retenus volontairement** (voir les commentaires de
+  `pyproject.toml`) : `pyramid<2` (substanced), le quatuor graphene 1
+  (`graphene==1.4.2 graphql-core==1.1 graphql-relay==0.4.5
+  promise<2.1`, porté en place — promise compris) et `setuptools<81`
+  (tiré par deform 3 ; pyramid 1.10 a besoin de `pkg_resources` à
+  l'exécution).
+- **Les sources git sont des références directes** dans
+  `pyproject.toml` (`ecreall_dace @ git+https://…`) : les `ecreall_*`
+  de 2017 sur PyPI et le `graphql-wsgi` retiré ne peuvent plus être
+  pris par accident.
+- `[tool.uv] link-mode = "copy"` : le portage graphene réécrit des
+  fichiers installés, qui ne doivent pas être des liens vers le cache
+  partagé de uv.
+- Les paquets à porter se localisent via `sysconfig` **sans les
+  importer** (l'import crashe avant portage : paradoxe d'amorçage).
+- Côté legacy, `setup.py` garde les métadonnées de 2017 (dont
+  `graphql-wsgi`, par lequel le buildout trouve son egg d'époque dans
+  le cache) et s'en remet à `pyproject.toml` dès Python ≥ 3.7.
 
 ## Écrire des tests de niveau behavior (idiomes de campagne)
 

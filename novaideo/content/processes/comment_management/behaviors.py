@@ -43,7 +43,7 @@ def respond_relation_validation(process, context):
     comment_action = VALIDATOR_BY_CONTEXT.get(
         subject.__class__, {}).get('action', None)
     relation_validation = getattr(comment_action, 'relation_validation', None)
-    if relation_validation and relation_validation is not NotImplemented:
+    if relation_validation is not NotImplemented and relation_validation:
         return relation_validation(process, subject)
 
     return True
@@ -54,7 +54,7 @@ def respond_roles_validation(process, context):
     comment_action = VALIDATOR_BY_CONTEXT.get(
         subject.__class__, {}).get('action', None)
     roles_validation = getattr(comment_action, 'roles_validation', None)
-    if roles_validation and roles_validation is not NotImplemented:
+    if roles_validation is not NotImplemented and roles_validation:
         return roles_validation(process, subject)
 
     return True
@@ -66,8 +66,8 @@ def respond_processsecurity_validation(process, context):
         subject.__class__, {}).get('action', None)
     processsecurity_validation = getattr(
         comment_action, 'processsecurity_validation', None)
-    if processsecurity_validation and \
-       processsecurity_validation is not NotImplemented:
+    if processsecurity_validation is not NotImplemented and \
+       processsecurity_validation:
         return processsecurity_validation(process, subject)
 
     return True
@@ -82,7 +82,7 @@ def respond_state_validation(process, context):
         subject.__class__, {}).get('action', None)
     state_validation_ = getattr(
         comment_action, 'state_validation', None)
-    if state_validation_ and state_validation_ is not NotImplemented:
+    if state_validation_ is not NotImplemented and state_validation_:
         return state_validation_(process, subject)
 
     return True

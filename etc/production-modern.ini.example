@@ -33,8 +33,14 @@ pyramid.includes =
 
 retry.attempts = 3
 # deform 3 has no pyramid includeme: pontus installs it (M2 port).
-# Web workers run dace.wosystem (no reactor). The system process adds
-# dace.system — derive its ini exactly as start_system.bash does.
+# Web workers run dace.wosystem (no reactor). The system process runs
+# from a copy of this file (etc/production-system.ini) with exactly
+# three differences:
+#   - `dace.system` added to pyramid.includes, after dace.wosystem;
+#   - `substanced.catalogs.autosync = false` in [app:main];
+#   - [server:main]: listen = 127.0.0.1:5002 and threads = 1
+#     (5003 while cohabiting with the legacy stack — see deployment.md).
+# etc/zeo-modern.conf and etc/zodb-modern.conf serve the ZEO topology.
 
 # --- WAKE-UP PROFILE (first boots: outbound written to disk) --------
 novaideo.mail_debug = true
