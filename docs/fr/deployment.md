@@ -107,13 +107,21 @@ elle :
     sed -i 's/^listen = 127.0.0.1:5002/listen = 127.0.0.1:5003/' \
         etc/production-system.ini
     # socket du réacteur : 12346 (drop-in, survit aux mises à jour d'unités)
-    mkdir -p /etc/systemd/system/kuneagi-system.service.d
-    printf '[Service]\nEnvironment=DACE_SOCKET_URL=tcp://127.0.0.1:12346\n' \
-        > /etc/systemd/system/kuneagi-system.service.d/cohabitation.conf
+    # — sur les DEUX unités : le système y écoute, le web y pousse
+    for unit in kuneagi-system kuneagi-web; do
+        mkdir -p /etc/systemd/system/$unit.service.d
+        printf '[Service]\nEnvironment=DACE_SOCKET_URL=tcp://127.0.0.1:12346\n' \
+            > /etc/systemd/system/$unit.service.d/cohabitation.conf
+    done
     systemctl daemon-reload
 
 (`DACE_SOCKET_URL` exige dace au niveau du correctif « socket
-surchargeable ».) Pointer le frontal vers 5003. Après la victoire,
+surchargeable ».) Les workers web sont des *clients* du réacteur :
+chaque minuterie créée par une action à l'écran y est poussée. Sans
+la variable ils visent 12345 — le réacteur de l'ancienne pile, qui
+recevrait les minuteries de la nouvelle. Contrôle :
+`systemctl show -p Environment kuneagi-web kuneagi-system` doit
+donner deux fois la même adresse. Pointer le frontal vers 5003. Après la victoire,
 gardez ces ports — ils sont désormais ceux de la maison.
 
 ### Le raccourcisseur d'URL remplacé
@@ -126,10 +134,26 @@ survivent) se déploie en autonome sur le même motif que KuneAgi :
 compte `urlshortener`, `/srv/urlshortener/{app,var,etc}`, unité
 `deploy/systemd/urlshortener.service` de son dépôt, port **5124**
 en cohabitation (le legacy tient 5123), import de l'ancienne base
-par `python -m urlshortener.tools.import_legacy`. La bascule est
-l'upstream nginx `urlmetadataws` : `127.0.0.1:5123` →
-`127.0.0.1:5124`, et l'extinction du conteneur legacy ne dépend
-plus de lui.
+par `python -m urlshortener.tools.import_legacy`.
+
+Trois points avant de couper l'ancien service :
+
+- **URL publique.** Régler `urlshortener.base_url` (ou
+  `URLSHORTENER_BASE_URL`) sur l'URL publique complète, préfixe nginx
+  compris et barre finale incluse : `https://<domaine>/urlmetadata/`.
+  Le défaut pointe ailleurs : les nouveaux liens courts seraient
+  fabriqués sur une adresse qui ne répond pas.
+- **Bilan de l'import.** Lancer d'abord avec `--dry-run` et lire le
+  rapport : l'importateur *refuse* certaines lignes de 2016 (code
+  illégal ou réservé, schéma non autorisé, caractères de contrôle…)
+  au lieu de les altérer. Chaque ligne refusée est un lien qui
+  mourra : décider au cas par cas.
+- **Résolution.** Vérifier sur 5124 que quelques codes existants
+  (anciens et récents) redirigent bien, avant de toucher nginx.
+
+La bascule est alors l'upstream nginx `urlmetadataws` :
+`127.0.0.1:5123` → `127.0.0.1:5124`, et l'extinction du conteneur
+legacy ne dépend plus de lui.
 
 ## Premier démarrage et bascule
 
@@ -138,8 +162,10 @@ true` : tout courrier sortant tombe dans `var/mail-out/`). Contrôler
 les journaux (`journalctl -u kuneagi-system -f` — le réarmement des
 minuteries se voit à INFO) et `var/mail-out/`, puis dérouler la
 bascule du runbook (`docs/fr/production-migration.md`, §6) :
-`novaideo.mail_debug = false`, SMTP réel, service SMS réel,
-redémarrage, fumée, DNS.
+`novaideo.mail_debug = false`, SMTP réel, service SMS réel — dans
+`production.ini` **et** `production-system.ini` (c'est le processus
+système qui envoie les courriels des minuteries) —, redémarrage des
+deux services, fumée web et système, DNS.
 
 En frontal : nginx (ou varnish) porte le TLS et proxifie vers
 `127.0.0.1:6543` ; waitress lit les en-têtes `X-Forwarded-*`.

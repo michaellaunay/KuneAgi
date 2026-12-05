@@ -643,3 +643,18 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   de sécurité (sérialiseur pickle de session, accès GraphQL, liaison
   SSO par courriel…) sont consignés comme décisions ouvertes, non
   corrigés.
+
+- **Contre-audit externe de la branche (05/12/2026).** Une relecture
+  indépendante des deux commits a reproduit trois défauts de code —
+  valeurs Dublin Core en mappings (aperçu, donc commentaire, en
+  échec), second argument de `get_metadata` historique pris pour un
+  défaut, `Image.ANTIALIAS` absent de Pillow 10+ (miniatures) — tous
+  corrigés et gardés : suite 141/141 (91 + 50). Trois corrections de
+  procédure dans les guides : la bascule sur le profil réel couvre
+  `production-system.ini` (c'est lui qui envoie les courriels des
+  minuteries), la cible se construit avec `SIBLINGS=0`, et
+  `DACE_SOCKET_URL` se pose sur les unités web et système en
+  cohabitation (les workers web sont clients du réacteur). Le guide
+  du raccourcisseur gagne l'URL publique et le bilan d'import. Les
+  « 3 avis » setuptools sont 2 vulnérabilités distinctes. Reste
+  ouvert : un contrôle explicite du démarrage du réacteur.

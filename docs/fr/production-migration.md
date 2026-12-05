@@ -42,8 +42,14 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    git clone git@github.com:michaellaunay/pontus.git
    git clone git@github.com:michaellaunay/daceui.git
    git clone git@github.com:michaellaunay/KuneAgi.git
-   cd KuneAgi && tools/bootstrap-modern.sh
+   cd KuneAgi && SIBLINGS=0 tools/bootstrap-modern.sh
    ```
+
+   `SIBLINGS=0` n'est pas optionnel ici : sans lui le script
+   superpose les trois clones voisins en *editable* par-dessus les
+   commits de `uv.lock`, et la cible n'est plus celle qui a été
+   certifiée. (Les clones ne servent alors que de référence ; sur
+   l'hôte cible, KuneAgi seul suffit.)
 
    **Épingler la cible.** Depuis décembre 2026, `uv.lock` épingle
    toute la pile, commits git du trio compris : consigner au journal
@@ -52,7 +58,7 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    `SIBLINGS=0` (strictement les commits verrouillés). La
    construction n'est une cible valide que si les deux étages de CI
    sont verts à ce commit ET si la suite de caractérisation complète
-   (139 tests, 89 + 50) passe localement sur la construction fraîche,
+   (141 tests, 91 + 50) passe localement sur la construction fraîche,
    en ses deux moitiés (les filtres `-m` exacts
    sont dans [`modern-harness.md`](modern-harness.md)). Cela prouve la
    cible AVANT toute donnée de production. Après le merge-back vers
@@ -106,11 +112,19 @@ Une porte qui échoue → stop, investigation, et au besoin repli
 
 ## 6. Basculer sur le profil réel
 
-1. Éditer `etc/production.ini` : retirer/commenter le bloc de réveil —
+1. Éditer **les deux** fichiers, `etc/production.ini` ET
+   `etc/production-system.ini` : retirer/commenter le bloc de réveil —
    `novaideo.mail_debug = false` et les réglages SMTP réels, le
-   service SMS réel remplace le puits.
-2. Redémarrer ; contrôle de fumée d'un mail sortant sur un compte
-   maîtrisé.
+   service SMS réel remplace le puits. Le processus système est celui
+   qui exécute les minuteries (alertes, lettre d'information,
+   rappels) : oublié, il continue d'écrire ses courriels dans
+   `var/mail-out/` et d'envoyer ses SMS au service factice, sans
+   erreur visible. Contrôle :
+   `grep -n 'mail_debug\|sms.service' etc/production*.ini`.
+2. Redémarrer les deux services ; contrôle de fumée d'un mail sortant
+   sur un compte maîtrisé, **côté web** (une action à l'écran) **et
+   côté système** (un envoi déclenché par une minuterie — vérifier
+   aussi que `var/mail-out/` ne grossit plus).
 3. Basculer DNS/proxy vers la nouvelle instance.
 
 ## 7. Rollback

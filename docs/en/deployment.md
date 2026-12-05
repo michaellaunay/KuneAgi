@@ -103,13 +103,20 @@ of its own:
     sed -i 's/^listen = 127.0.0.1:5002/listen = 127.0.0.1:5003/' \
         etc/production-system.ini
     # reactor socket: 12346 (drop-in, survives unit upgrades)
-    mkdir -p /etc/systemd/system/kuneagi-system.service.d
-    printf '[Service]\nEnvironment=DACE_SOCKET_URL=tcp://127.0.0.1:12346\n' \
-        > /etc/systemd/system/kuneagi-system.service.d/cohabitation.conf
+    # — on BOTH units: the system process listens there, web pushes to it
+    for unit in kuneagi-system kuneagi-web; do
+        mkdir -p /etc/systemd/system/$unit.service.d
+        printf '[Service]\nEnvironment=DACE_SOCKET_URL=tcp://127.0.0.1:12346\n' \
+            > /etc/systemd/system/$unit.service.d/cohabitation.conf
+    done
     systemctl daemon-reload
 
 (`DACE_SOCKET_URL` requires dace at the "overridable socket"
-fix level.) Point the frontend at 5003. After victory, keep these
+fix level.) The web workers are *clients* of the reactor: every timer
+created by an on-screen action is pushed to it. Without the variable
+they aim at 12345 — the old stack's reactor, which would receive the
+new stack's timers. Check: `systemctl show -p Environment kuneagi-web
+kuneagi-system` must give the same address twice. Point the frontend at 5003. After victory, keep these
 ports — they are now the house's.
 
 ### The URL shortener replaced
@@ -123,9 +130,25 @@ deploys standalone on the same pattern as KuneAgi: an
 `deploy/systemd/urlshortener.service` unit from its repository,
 port **5124** while cohabiting (the legacy holds 5123), old
 database imported through `python -m
-urlshortener.tools.import_legacy`. The switchover is the nginx
-upstream `urlmetadataws`: `127.0.0.1:5123` → `127.0.0.1:5124`,
-and turning the legacy container off no longer depends on it.
+urlshortener.tools.import_legacy`.
+
+Three points before cutting the old service:
+
+- **Public URL.** Set `urlshortener.base_url` (or
+  `URLSHORTENER_BASE_URL`) to the full public URL, nginx prefix and
+  trailing slash included: `https://<domain>/urlmetadata/`. The
+  default points elsewhere: new short links would be minted on an
+  address that does not answer.
+- **Import report.** Run with `--dry-run` first and read the report:
+  the importer *refuses* some 2016 rows (illegal or reserved code,
+  disallowed scheme, control characters…) rather than altering them.
+  Every refused row is a link that will die: decide case by case.
+- **Resolution.** Check on 5124 that a few existing codes (old and
+  recent) do redirect, before touching nginx.
+
+The switchover is then the nginx upstream `urlmetadataws`:
+`127.0.0.1:5123` → `127.0.0.1:5124`, and turning the legacy
+container off no longer depends on it.
 
 ## First boot and switchover
 
@@ -134,7 +157,10 @@ true`: every outbound message drops into `var/mail-out/`). Watch the
 journals (`journalctl -u kuneagi-system -f` — timer re-arming shows
 at INFO) and `var/mail-out/`, then run the runbook switchover
 (`docs/en/production-migration.md`, §6): `novaideo.mail_debug =
-false`, real SMTP, real SMS service, restart, smoke test, DNS.
+false`, real SMTP, real SMS service — in `production.ini` **and**
+`production-system.ini` (the system process is the one sending the
+timers' mail) —, restart of both services, web and system smoke
+tests, DNS.
 
 In front: nginx (or varnish) carries TLS and proxies to
 `127.0.0.1:6543`; waitress reads the `X-Forwarded-*` headers.

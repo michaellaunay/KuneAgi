@@ -42,8 +42,14 @@ The supporting artifacts referenced here are in the repository:
    git clone git@github.com:michaellaunay/pontus.git
    git clone git@github.com:michaellaunay/daceui.git
    git clone git@github.com:michaellaunay/KuneAgi.git
-   cd KuneAgi && tools/bootstrap-modern.sh
+   cd KuneAgi && SIBLINGS=0 tools/bootstrap-modern.sh
    ```
+
+   `SIBLINGS=0` is not optional here: without it the script overlays
+   the three sibling clones *editable* on top of the `uv.lock`
+   commits, and the target is no longer the certified one. (The
+   clones then only serve as reference; on the target host KuneAgi
+   alone is enough.)
 
    **Pin the target.** Since December 2026 `uv.lock` pins the whole
    stack, the trio's git commits included: record the KuneAgi commit
@@ -51,7 +57,7 @@ The supporting artifacts referenced here are in the repository:
    migration journal. On the target host build with `SIBLINGS=0`
    (strictly the locked commits). The build is a valid target only
    when both CI floors are green at that commit AND the full
-   characterisation suite (139 tests, 89 + 50) passes locally on the
+   characterisation suite (141 tests, 91 + 50) passes locally on the
    fresh build, in its two halves (the
    exact `-m` filters are in
    [`modern-harness.md`](modern-harness.md)). This proves the target
@@ -104,10 +110,18 @@ legacy instance is untouched).
 
 ## 6. Switch to the real profile
 
-1. Edit `etc/production.ini`: remove/comment the wake-up block —
-   `novaideo.mail_debug = false` and the real SMTP settings, the real SMS
-   service replaces the sink.
-2. Restart; smoke-check one outbound mail on a controlled account.
+1. Edit **both** files, `etc/production.ini` AND
+   `etc/production-system.ini`: remove/comment the wake-up block —
+   `novaideo.mail_debug = false` and the real SMTP settings, the real
+   SMS service replaces the sink. The system process is the one that
+   runs the timers (alerts, newsletter, reminders): left out, it
+   keeps writing its mail to `var/mail-out/` and sending its SMS to
+   the dummy service, with no visible error. Check:
+   `grep -n 'mail_debug\|sms.service' etc/production*.ini`.
+2. Restart both services; smoke-check one outbound mail on a
+   controlled account, **web side** (an on-screen action) **and
+   system side** (a send triggered by a timer — also check that
+   `var/mail-out/` has stopped growing).
 3. Flip DNS/proxy to the new instance.
 
 ## 7. Rollback

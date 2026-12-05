@@ -228,3 +228,42 @@ class UrlMetadataTests(unittest.TestCase):
         parsed = metadata_parser.MetadataParser(html=self.PAGE)
         self.assertIsNone(_url_metadata_value(parsed, 'image'))
         self.assertEqual(_url_metadata_value(parsed, 'image', ''), '')
+
+    def test_dublin_core_description_is_unwrapped(self):
+        # metadata_parser 2 hands Dublin Core values as mappings; the
+        # preview truncates the description as a string
+        import os
+        import tempfile
+        from novaideo.utilities.util import extract_urls_metadata
+        handle, path = tempfile.mkstemp(suffix='.html')
+        os.write(handle, (
+            b'<html><head><title>T</title>'
+            b'<meta name="dc.description" content="DC description">'
+            b'</head><body></body></html>'))
+        os.close(handle)
+        self.addCleanup(os.remove, path)
+        preview = extract_urls_metadata(['file://' + path])[0]
+        self.assertEqual(preview['description'], 'DC description...')
+
+
+class ThumbnailTests(unittest.TestCase):
+    """``generate_images`` on the current Pillow (2026-12 fix).
+
+    ``Image.ANTIALIAS`` left Pillow in release 10: the first thumbnail
+    raised ``AttributeError``. ``Image.LANCZOS`` is the same filter
+    and exists on both stacks.
+    """
+
+    def test_a_png_yields_every_format(self):
+        import io
+        from PIL import Image
+        from novaideo.utilities.img_utility import (
+            AVAILABLE_FORMATS, generate_images)
+        source = io.BytesIO()
+        Image.new('RGB', (800, 600), 'red').save(source, 'png')
+        source.seek(0)
+        images = generate_images(source, 'picture.png', {})
+        self.assertEqual(
+            [image['id'] for image in images], AVAILABLE_FORMATS)
+        for image in images:
+            self.assertTrue(image['fp'].read(8))

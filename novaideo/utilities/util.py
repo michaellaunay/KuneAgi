@@ -372,18 +372,24 @@ def get_data_extractor(site_name):
 def _url_metadata_value(url_metadata, field, default=None):
     """One metadata value, whatever the metadata_parser generation.
 
-    The 2017 pin exposes ``MetadataParser.get_metadata``; from 0.10 on
-    the lookup lives on ``parsed_result.get_metadatas`` and returns the
-    values per source — Open Graph first, as the historical default.
+    The 2017 pin exposes ``MetadataParser.get_metadata(field)`` (its
+    second argument is a lookup *strategy*, not a default); from 0.10
+    on the lookup lives on ``parsed_result.get_metadatas`` and returns
+    the values per source — Open Graph first, as the historical
+    default. Dublin Core values come as ``{'content': ...}`` mappings.
     """
     getter = getattr(url_metadata, 'get_metadata', None)
     if getter is not None:
-        return getter(field, default)
+        value = getter(field)
+        return default if value is None else value
 
     found = url_metadata.parsed_result.get_metadatas(field) or {}
     for source in ('og', 'dc', 'meta', 'page', 'twitter'):
         for value in found.get(source) or ():
-            if value:
+            if isinstance(value, dict):
+                value = value.get('content')
+
+            if value and isinstance(value, str):
                 return value
 
     return default

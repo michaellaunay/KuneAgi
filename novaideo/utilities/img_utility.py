@@ -96,7 +96,7 @@ def generate_images(fp, filename,
                                         height, width, area_height,
                                         area_width, x, y, size[1], size[0])
         img = img.rotate(deg).crop((left, upper, right, lower))
-        img.thumbnail(size, Image.ANTIALIAS)
+        img.thumbnail(size, Image.LANCZOS)
         buf = io.BytesIO()
         ext = os.path.splitext(filename)[1].lower()
         img.save(buf, Image.EXTENSION.get(ext, 'jpeg'))

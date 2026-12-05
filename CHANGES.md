@@ -19,6 +19,16 @@
   ``metadata_parser`` (guarded by ``UrlMetadataTests``); four
   ``NotImplemented`` guards in the comment process failed on
   Python 3.14. Suite 139/139 (89+50); also green on 3.13 and 3.14.
+- Counter-audit fixes (external review of the branch): Dublin Core
+  metadata (mappings in ``metadata_parser`` 2) broke the preview and
+  with it the comment or idea being saved; the legacy
+  ``get_metadata`` was handed a default where it takes a strategy;
+  thumbnails raised ``AttributeError`` on Pillow >= 10
+  (``Image.ANTIALIAS`` -> ``Image.LANCZOS``). Suite 141/141 (91+50).
+  Guides: the real-profile switch covers ``production-system.ini``
+  too, the target is built with ``SIBLINGS=0``, ``DACE_SOCKET_URL``
+  goes on both the web and system units while cohabiting, and the
+  shortener needs its public URL set.
 - ``etc/zeo-modern.conf`` and ``etc/zodb-modern.conf`` enter the
   repository; the ini template spells out the system-process
   differences; compiled ``.mo`` catalogues are now packaged.

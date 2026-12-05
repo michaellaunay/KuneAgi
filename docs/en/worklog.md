@@ -595,3 +595,18 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   with no outbound mail, and its data is the 08-20 freeze. Security
   findings (session pickle serializer, GraphQL access, SSO e-mail
   linking…) are recorded as open decisions, not fixed.
+
+- **External counter-audit of the branch (2026-12-05).** An
+  independent review of the two commits reproduced three code defects
+  — Dublin Core values as mappings (preview, hence comment, failing),
+  the historical `get_metadata` second argument mistaken for a
+  default, `Image.ANTIALIAS` gone from Pillow 10+ (thumbnails) — all
+  fixed and guarded: suite 141/141 (91 + 50). Three procedural fixes
+  in the guides: the real-profile switch covers
+  `production-system.ini` (it is the one sending the timers' mail),
+  the target is built with `SIBLINGS=0`, and `DACE_SOCKET_URL` goes on
+  both the web and system units while cohabiting (web workers are
+  clients of the reactor). The shortener guide gains the public URL
+  and the import report. The "3 advisories" on setuptools are 2
+  distinct vulnerabilities. Still open: an explicit check that the
+  reactor started.
