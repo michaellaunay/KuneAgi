@@ -54,6 +54,10 @@
   made it verify the wrong repository) and sends the release tag only
   (``--no-follow-tags``). Guides: the pre-DNS probe carries a unique
   identifier and its own log line is read, not the last one.
+- Sixth counter-audit pass: ``tools/tag-release.sh`` no longer prints
+  push URLs, which may embed a token; destinations are named by
+  repository and rank, and git's own messages go through a filter
+  that masks URL credentials.
 - ``etc/zeo-modern.conf`` and ``etc/zodb-modern.conf`` enter the
   repository; the ini template spells out the system-process
   differences; compiled ``.mo`` catalogues are now packaged.

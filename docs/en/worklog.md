@@ -647,3 +647,12 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   tags: checks, push and final verification bear on every push
   destination, with `--no-follow-tags`. Nine scenarios replayed on
   test repositories.
+
+- **Sixth pass of the counter-audit (2026-12-05).** The tagging script
+  wrote the full URL of every destination in its messages; an HTTPS
+  `pushurl` with a token would have shown in clear on the terminal or
+  in a CI log. Destinations are now named by repository and rank, and
+  git's own messages go through a filter masking URL credentials.
+  Replayed with a token `pushurl` (success, second destination
+  refused then resumed, unreachable host): no occurrence of the token
+  in the output.

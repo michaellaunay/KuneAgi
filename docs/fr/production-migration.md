@@ -171,7 +171,10 @@ version. Ensuite :
    un tag distant déjà posé sur la cible, puis relit les quatre tags
    distants. Tous ces contrôles portent sur chaque destination de
    *push* du dépôt distant (`pushurl` compris), et seul le tag de
-   version est envoyé, quel que soit `push.followTags`.
+   version est envoyé, quel que soit `push.followTags`. Le script
+   n'affiche jamais d'URL (une `pushurl` peut porter un jeton) : une
+   destination est nommée « dépôt, destination N », N étant son rang
+   dans `git remote get-url --push --all origin`.
    **N'annoncer la version que sur sa dernière ligne** (« published
    on the four repositories ») et un code de sortie 0 ; après un
    échec, corriger et relancer (il est idempotent).

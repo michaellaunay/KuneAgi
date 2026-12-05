@@ -696,3 +696,12 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   `push.followTags` envoyer d'autres tags : contrôles, push et
   vérification finale portent sur chaque destination de push, avec
   `--no-follow-tags`. Neuf scénarios rejoués sur dépôts de test.
+
+- **Sixième passe du contre-audit (05/12/2026).** Le script de tags
+  écrivait l'URL complète de chaque destination dans ses messages ;
+  une `pushurl` HTTPS à jeton serait apparue en clair au terminal ou
+  dans un journal de CI. Les destinations sont désormais nommées par
+  dépôt et par rang, et les messages de git lui-même passent par un
+  filtre qui masque les identifiants d'URL. Rejoué avec une `pushurl`
+  à jeton (succès, refus de la seconde destination puis reprise, hôte
+  injoignable) : aucune occurrence du jeton en sortie.
