@@ -1554,10 +1554,21 @@ def get_random_users(number, exclude=[]):
         metadata_filter={'states': ['active']})
     ids = list(result_set.ids)
     for user_to_exclude in exclude:
-        user_id = get_oid(user_to_exclude)
-        if user_id in ids:
-            ids.remove(user_id)
+        # an anonymous author is recorded as a mask: it is the member
+        # behind it who must not vote on their own content
+        member = getattr(user_to_exclude, 'member', None)
+        for excluded in (user_to_exclude, member):
+            if excluded is None:
+                continue
+            user_id = get_oid(excluded, None)
+            if user_id in ids:
+                ids.remove(user_id)
 
+    # an elector must be able to vote: an account limited to reading
+    # (novaideo.participation) drawn here could never cast its ballot,
+    # and would hold back the early closing that waits for every vote
+    from novaideo.oidc_sso import may_be_drawn
+    ids = [oid for oid in ids if may_be_drawn(get_obj(oid))]
     try:
         users_ids = random.sample(ids, number)
     except ValueError as error:

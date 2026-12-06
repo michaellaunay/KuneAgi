@@ -29,9 +29,43 @@
   on the form or on ``@@json_login``, site administrators excepted.
 - PKCE (S256), ten-minute round trip, and a post-login redirect that
   never leaves the site, on the SSO and on the login form (audit S7).
-- French strings for the SSO button and the three new messages.
+- A departure from the community observed by Keycloak is recorded on
+  the account and closes every session and API token at the next
+  request, whatever ``recheck_after``. A status Keycloak no longer
+  vouches for is withdrawn before any other login check.
+- Electors drawn at random are drawn among the accounts that hold
+  the right to contribute.
+- A bound account gets its API token after a forced re-authentication
+  at the provider (``/oidcsso/login?reauth=1``): ``auth_time`` later
+  than the request, one five-minute deadline counted from it, spent
+  once in the transaction that writes the token. GraphQL now checks
+  ``X-Api-Key`` whenever it is presented, on a public site too; an
+  invalid key gets a 401 (it used to be served as an anonymous
+  call). The ``OPTIONS`` preflight is answered before any key check
+  and allows ``X-Api-Key``; new ``graphql.cors_origins`` setting
+  (``*`` by default, as before). An empty key is a key (401), and
+  a form that does not carry the SSO confirmation no longer cancels
+  it.
+- No elector, no decision: with the connector configured, a
+  moderated idea, proposal, registration or report whose draw finds
+  nobody is held instead of being decided by default
+  (``novaideo/moderation_hold.py``); its ballot starts when the next
+  Cooperator signs in. Unchanged without the connector.
+- Electors are Cooperators only: a site administrator keeps every
+  power but is drawn only with the status; the member behind an
+  anonymous author is no longer drawn for their own content.
+- The same rule in every ballot: the college of a working group
+  keeps its Cooperator members only, and the vote is refused to
+  whoever is not one, site administrators included.
+- A ballot that fails to start is undone and reported
+  (``BallotNotStarted``) instead of being left half started; a held
+  file then stays held. A content is marked ``reported`` once.
+- Creating a proposal, an amendment or a correction no longer dies
+  on ``HTMLParser.unescape`` (gone since Python 3.9) inside
+  ``html_diff_wrapper``.
+- French strings for the SSO button and the new messages.
   ``docs/{en,fr}/sso-keycloak.md`` rewritten (Keycloak, KuneAgi and
-  AlirPunkto sides). Suite 169/169 (119+50).
+  AlirPunkto sides). Suite 192/192 (141+51).
 ### pyproject, uv.lock and library upgrade - 2026-12-05
 - Packaging moves to a PEP 621 ``pyproject.toml``; ``uv.lock`` is the
   only source of pins and now locks the git commits of the trio and

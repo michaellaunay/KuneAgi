@@ -41,7 +41,7 @@ et en tire deux niveaux distincts :
 | Coopérateur en règle | connecté, contribue |
 | Membre ordinaire devenu Coopérateur | même compte, le droit d'écrire arrive à la connexion suivante |
 | Coopérateur qui perd le statut | même compte, redevient lecteur ; ses contributions restent, signées de lui |
-| Membre qui quitte la communauté | refusé à la porte ; ses sessions ouvertes cessent d'écrire aussitôt |
+| Membre qui quitte la communauté | refusé à la porte ; toutes ses sessions et son jeton d'API sont fermés à la requête suivante |
 
 ### Ce qu'un lecteur peut faire
 
@@ -188,10 +188,13 @@ décide ensuite de ce que le compte peut faire.
    vérificateur PKCE à usage unique, valables dix minutes.
 2. **Validation** : revendications du jeton d'identité (`iss`,
    `aud`, `exp`, `nonce`), sujet recoupé avec le point UserInfo.
-3. **Porte** : l'appartenance requise, sinon refus — la session
-   éventuellement ouverte dans ce navigateur est fermée, et le
-   compte, s'il existe, cesse aussitôt de contribuer dans toutes les
-   autres.
+3. **Statut d'abord** : dès que les groupes sont connus, un droit
+   que Keycloak n'atteste plus (lire, contribuer) est retiré du
+   compte déjà lié — avant tout autre contrôle, de sorte qu'une
+   connexion interrompue plus loin (adresse absente, compte
+   désactivé) ne laisse pas l'ancien droit en place.
+   **Porte** ensuite : sans l'appartenance requise, refus, et la
+   session de ce navigateur est fermée.
 4. **Identité** : le compte est retrouvé par le **sujet OpenID
    Connect** (`sub`), mémorisé sur la Personne. Un changement
    d'adresse dans AlirPunkto est donc suivi (l'adresse KuneAgi est
@@ -202,7 +205,9 @@ décide ensuite de ce que le compte peut faire.
    un pseudonyme qui aurait la forme de l'adresse ne compte pas, et
    si deux comptes portent l'adresse aucun n'est repris (la connexion
    est refusée, à l'administrateur de fusionner). Une adresse déjà
-   liée à une autre identité est refusée. Sinon le compte est créé exactement comme
+   liée à une autre identité est refusée. Un compte déjà lié est
+   reconnu même si la réponse ne porte pas d'adresse ; une première
+   venue sans adresse est refusée. Sinon le compte est créé exactement comme
    le ferait `ConfirmRegistration` : sous `principals['users']`,
    nommage pseudonyme-d'abord, rôles `Member` et `Owner` de
    lui-même, état `active`, mot de passe local aléatoire.
@@ -239,7 +244,10 @@ secondes :
 | au-delà de deux fois | idem | refusé ; un jeton d'API cesse de fonctionner jusqu'à la prochaine connexion SSO |
 
 Un changement de statut **constaté** n'attend pas ce délai : il
-s'applique à l'instant à toutes les sessions. Le délai ne borne que
+s'applique à l'instant à toutes les sessions. En particulier, un
+départ de la communauté constaté par Keycloak ferme chaque session
+et chaque jeton à sa requête suivante, même avec
+`recheck_after = 0`. Le délai ne borne que
 le cas où le membre ne repasse jamais par Keycloak. Les
 administrateurs et les comptes locaux ne sont pas concernés par le
 renvoi.
@@ -247,6 +255,100 @@ renvoi.
 Le délai par défaut, un jour, correspond au balayage quotidien
 d'AlirPunkto ; le raccourcir resserre la fenêtre au prix
 d'allers-retours plus fréquents.
+
+## Jeton d'API d'un compte lié
+
+Le titulaire d'un compte lié ne connaît pas son mot de passe local
+(aléatoire à la création). Sa page « Jeton d'API » propose donc de
+**confirmer son identité par le SSO** — à tout compte lié, y compris
+un administrateur ou lorsque `local_login` est actif (le champ mot
+de passe reste alors proposé en plus) :
+
+- Keycloak redemande l'authentification (`prompt=login`,
+  `max_age=0`) ;
+- KuneAgi exige que celle-ci (`auth_time`) soit **postérieure au
+  départ de la demande**, à trente secondes d'écart d'horloge près :
+  une session Keycloak simplement mémorisée ne suffit pas ;
+- le jeton peut être généré jusqu'à **cinq minutes après
+  l'authentification elle-même** — une seule échéance, le temps
+  passé chez Keycloak est décompté ;
+- la confirmation vaut **une fois**. Elle est inscrite sur le compte
+  en base et consommée dans la transaction qui écrit le jeton : deux
+  demandes simultanées entrent en conflit, la seconde est rejouée et
+  la trouve consommée ;
+- seul le navigateur qui a confirmé la consomme : un ancien
+  formulaire envoyé depuis un autre appareil est refusé sans annuler
+  la confirmation en cours.
+
+Les comptes locaux gardent la saisie du mot de passe.
+
+L'en-tête `X-Api-Key` est vérifié par GraphQL dès qu'il est
+présenté, site public ou non : il désigne le compte pour lequel
+l'appel s'exécute, et une clé inconnue, révoquée, périmée **ou
+vide** reçoit un 401 au lieu d'être servie en anonyme ou sous
+l'identité d'un cookie présent.
+
+Pour un client web d'une autre origine, la requête préalable
+`OPTIONS` reçoit sa réponse avant tout contrôle de clé, site privé
+compris, et autorise l'en-tête `X-Api-Key`.
+`graphql.cors_origins` (dans `[app:main]`) liste les origines
+admises, séparées par des espaces ; par défaut `*`, le comportement
+historique. La clé est un en-tête explicite, jamais envoyé
+spontanément par un navigateur : l'autoriser ne prête pas la session
+à cookie d'un visiteur à un autre site.
+
+## Scrutins
+
+Les électeurs tirés au sort (modération des idées, des propositions,
+des signalements, des inscriptions) le sont parmi les comptes qui
+**détiennent le droit de contribuer**. Un Coopérateur dont la preuve
+a expiré reste éligible — voter la renouvelle — ; un lecteur ne l'est
+pas.
+
+La règle vaut pour **tous les scrutins**, pas seulement ceux à
+tirage au sort : le collège d'un groupe de travail (admission,
+exclusion, publication, amendements) ne retient que ses membres
+Coopérateurs, et le vote lui-même est refusé à qui ne l'est pas ou
+plus, administrateur du site compris. Une demande d'admission à un
+groupe dont aucun membre ne peut voter est acceptée, comme pour un
+groupe vide.
+
+**Sans électeur, pas de décision.** À la mise en service, ce vivier
+peut être vide ou presque : tant que peu de Coopérateurs ont lié
+leur compte, le tirage ne trouve personne (l'auteur d'un contenu
+n'est jamais son propre électeur). Un administrateur du site garde
+tous ses pouvoirs d'administration sans être Coopérateur, mais il
+n'entre dans le vivier qu'à ce titre, comme tout le monde. L'auteur
+anonyme d'un contenu est écarté du tirage comme un auteur nommé,
+sans que son anonymat à l'écran soit levé. Dès que le
+connecteur est configuré, KuneAgi ne tranche plus d'office dans ce
+cas : le dossier **reste en attente**, dans l'état où il attendrait
+son scrutin.
+
+| Dossier | Sans le connecteur (historique) | Avec le connecteur |
+|---|---|---|
+| idée soumise à modération | publiée d'office | reste « soumise » |
+| proposition soumise à modération | publiée d'office | reste « soumise » |
+| inscription modérée | acceptée d'office | reste en attente |
+| contenu signalé | signalement classé sans vote | reste signalé |
+
+Le scrutin démarre de lui-même **à la connexion SSO du prochain
+Coopérateur** qui peut voter : les dossiers en attente sont alors
+repris un par un, et leurs auteurs reçoivent le message habituel
+d'ouverture du scrutin. Un nouveau signalement sur un contenu déjà
+en attente retente aussi le tirage. Chaque mise en attente est
+consignée dans le journal de l'application (`moderation: no elector
+available…`).
+
+Entre-temps, les recours existants restent ouverts : un modérateur
+peut archiver une idée soumise, un administrateur du site supprimer
+une inscription. Il n'existe pas d'écran pour publier ou accepter
+d'autorité un dossier en attente (voir *Limites actuelles*).
+
+**Garder `oidc_sso.local_participation = false`.** Le passer à
+`true` pour remplir le vivier rendrait aussi aux comptes locaux non
+liés le droit de publier et de voter, sans que leur qualité de
+Coopérateur ait été vérifiée.
 
 ## Notes de sécurité
 
@@ -269,7 +371,15 @@ dit au démarrage). Garder le secret client hors du dépôt.
   favoris : lecture stricte.
 - Les traitements automatiques (échéances, clôture des scrutins)
   continuent pour les contenus d'un membre devenu lecteur ; lui-même
-  n'y vote plus.
+  n'y vote plus. Un électeur déjà désigné qui devient lecteur, ou un
+  membre d'un groupe de travail devenu lecteur, reste compté dans
+  ses scrutins en cours : la clôture anticipée l'attend, l'échéance
+  la remplace.
+- Un dossier en attente d'électeurs (voir *Scrutins*) n'a pas
+  d'écran de décision administrative : il attend la connexion d'un
+  Coopérateur. Si le site ne compte durablement qu'un seul
+  Coopérateur, ses propres contenus modérés ne sortiront pas de
+  l'attente.
 - Le pseudonyme et le nom sont repris à la création du compte et ne
   sont pas resynchronisés ensuite ; l'adresse l'est.
 - Un changement de statut qu'aucune connexion ne vient constater

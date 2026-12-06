@@ -57,7 +57,7 @@ The supporting artifacts referenced here are in the repository:
    migration journal. On the target host build with `SIBLINGS=0`
    (strictly the locked commits). The build is a valid target only
    when both CI floors are green at that commit AND the full
-   characterisation suite (169 tests, 119 + 50) passes locally on the
+   characterisation suite (192 tests, 141 + 51) passes locally on the
    fresh build, in its two halves (the
    exact `-m` filters are in
    [`modern-harness.md`](modern-harness.md)). This proves the target

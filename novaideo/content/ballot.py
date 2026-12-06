@@ -514,6 +514,10 @@ class Report(VisualisableElement, Entity):
     ballot = SharedUniqueProperty('ballot', 'report')
 
     def __init__(self, ballottype, electors, subjects, **kwargs):
+        # whoever composes the college (a draw, the members of a
+        # working group), only those who may vote sit in it
+        from novaideo.oidc_sso import eligible_electors
+        electors = eligible_electors(electors)
         kwargs['subjects'] = subjects
         kwargs['electors'] = electors
         super(Report, self).__init__(**kwargs)

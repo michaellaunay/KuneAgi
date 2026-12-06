@@ -8,10 +8,11 @@ import datetime
 
 from dace.util import (
     find_service as dace_find_service)
-from dace.objectofcollaboration.principal.util import grant_roles
+from dace.objectofcollaboration.principal.util import (
+    grant_roles, revoke_roles)
 
 from novaideo.content.processes.ballot_processes import close_votes
-from novaideo import _
+from novaideo import _, log
 from novaideo.utilities.alerts_utility import (
     get_user_data, get_entity_data)
 from novaideo.utilities.util import to_localized_time
@@ -46,6 +47,10 @@ def close_ballot(action, context, request):
                                  if not process._finished]
         if opened_vote_processes:
             close_votes(context, request, opened_vote_processes)
+
+
+class BallotNotStarted(RuntimeError):
+    """The ballot process exists but its first action failed."""
 
 
 def start_ballot_proc(context, process_id):
@@ -89,6 +94,8 @@ def start_ballot(
         before_start=None,
         initiator=None,
         subjects=[]):
+    from novaideo.oidc_sso import eligible_electors
+    electors = eligible_electors(electors)
     if role:
         for elector in electors:
             grant_roles(
@@ -107,10 +114,39 @@ def start_ballot(
 
         ballot_proc.initiator = initiator
         ballot_proc.subjects = subjects
-        ballot_proc.execute_action(
-            context, request, 'start_ballot', {})
+        # execute_action swallows every error and answers False: a
+        # ballot left half started would look like a ballot under way
+        # and never be voted. No transaction can take it back — the
+        # engine commits when it creates a process — so the start is
+        # undone here, then reported.
+        if not ballot_proc.execute_action(
+                context, request, 'start_ballot', {}):
+            discard_ballot(context, ballot_proc, electors, role)
+            raise BallotNotStarted(
+                'the %s ballot could not be started' % process_id)
 
     return ballot_proc
+
+
+def discard_ballot(context, ballot_proc, electors, role):
+    """Undo a ballot whose start failed: its processes, its ballots
+    on the content, the role its electors were given."""
+    runtime = dace_find_service('runtime')
+    try:
+        actions = ballot_proc.get_actions('start_ballot')
+        if actions:
+            sub_process = actions[0].sub_process
+            for ballot in list(getattr(sub_process, 'ballots', None) or ()):
+                context.delfromproperty('ballots', ballot)
+            remove_vote_processes(actions[0], runtime)
+    except Exception:
+        log.exception('ballot: cannot clean the sub-processes of %s',
+                      ballot_proc.id)
+    runtime.delfromproperty('processes', ballot_proc)
+    context.delfromproperty('ballot_processes', ballot_proc)
+    if role:
+        for elector in electors:
+            revoke_roles(user=elector, roles=((role, context),))
 
 
 def remove_vote_processes(ballot_action, runtime):

@@ -36,8 +36,11 @@ def vote_processsecurity_validation(process, context):
     user = get_current()
     report = process.ballot.report
     elector = report.get_elector(user)
+    # a seat held from before the status was lost, or by a site
+    # administrator who is no Cooperator, does not vote
+    from novaideo.oidc_sso import may_vote
     return elector and not report.he_voted(elector) and \
-           global_user_processsecurity()
+           may_vote(user) and global_user_processsecurity()
 
 
 class VoteBase(InfiniteCardinality):

@@ -694,3 +694,52 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   database, including the ordinary → Cooperator → ordinary path
   through the web, GraphQL and a token. Not verified: real realm,
   legacy stack, 3.13/3.14.
+
+- **Second counter-audit of the connector: revocations
+  (2026-12-06).** Five findings, all confirmed. A departure from the
+  community was only applied to the current browser: it is now
+  recorded on the account and closes every session and every token
+  at the next request. The status is applied before any other login
+  check (an answer without e-mail no longer prevents a demotion).
+  Electors are drawn among the accounts that hold the right to
+  contribute. An SSO account gets its API token after a forced
+  re-authentication at Keycloak. GraphQL checks `X-Api-Key` on a
+  public site too. Suite 175/175 (125 + 50); end-to-end 51/51. Not
+  verified: real realm, legacy stack, 3.13/3.14 on this last state.
+
+- **Third counter-audit of the connector: tokens (2026-12-06).** Four
+  findings confirmed. The SSO confirmation that authorises an API
+  token is now recorded on the account and spent in the issuing
+  transaction; `auth_time` must follow the request, and the deadline
+  (five minutes) runs from the authentication. It is offered to
+  every bound account. GraphQL's `OPTIONS` preflight is handled
+  before any check and allows `X-Api-Key` (`graphql.cors_origins`).
+  Decision left open: empty pool of electors at go-live. Suite
+  178/178 (128 + 50); end-to-end 52/52, which caught a route
+  regression the unit tests had let through.
+- **Fourth counter-audit of the connector: empty pool
+  (2026-12-06).** Three findings confirmed. With the connector
+  configured, a moderated file without elector (idea, proposal,
+  registration, report) is no longer decided by default: it stays
+  waiting (`novaideo/moderation_hold.py`) and its ballot starts when
+  the next Cooperator signs in through the SSO; the guide asks to
+  keep `local_participation = false`. Deliberate departure from the
+  audit: no screen for an administrative decision. The SSO
+  confirmation of a token is no longer erased by a form that does
+  not carry it; an empty `X-Api-Key` header gets 401. Suite 184/184
+  (134 + 50); end-to-end 61/61.
+- **Fifth counter-audit of the connector: draw and release
+  (2026-12-06).** Four findings confirmed, two of them older than
+  the connector. Releasing a waiting file looks for its own ballot;
+  the draw leaves out the member behind a mask and keeps Cooperators
+  only, administrators included; creating a proposal directly no
+  longer dies on `HTMLParser.unescape` (local fix for
+  `html_diff_wrapper`). Suite 189/189 (139 + 50); end-to-end 61/61.
+- **Sixth counter-audit of the connector: colleges and failures
+  (2026-12-06).** Three findings confirmed. "Only Cooperators vote"
+  applies when any ballot is composed and at the vote, working
+  groups included. A ballot that does not start is undone by hand
+  then reported (`BallotNotStarted`): dace commits the transaction
+  when it creates a process, no savepoint survives it. The
+  `reported` mark is put once. Suite 192/192 (141 + 51); end-to-end
+  61/61.

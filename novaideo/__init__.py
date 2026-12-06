@@ -27,6 +27,30 @@ from pontus.file import File
 
 from novaideo.content.bot import Bot
 
+
+def _patch_html_diff_wrapper():
+    """``html_diff_wrapper`` calls ``HTMLParser().unescape``, removed
+    in Python 3.9: creating a proposal, an amendment or a correction
+    failed there with an AttributeError. The library is given a
+    parser that still has the method — its own name only, the
+    standard library is left alone. To be dropped once the library
+    calls ``html.unescape`` itself.
+    """
+    import html
+    from html.parser import HTMLParser
+    import html_diff_wrapper
+    if hasattr(HTMLParser, 'unescape'):
+        return
+
+    class _HTMLParser(HTMLParser):
+        def unescape(self, text):
+            return html.unescape(text)
+
+    html_diff_wrapper.HTMLParser = _HTMLParser
+
+
+_patch_html_diff_wrapper()
+
 #from zope.processlifetime import IDatabaseOpenedWithRoot
 # from .twitter import start_ioloop
 

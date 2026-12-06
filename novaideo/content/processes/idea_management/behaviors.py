@@ -61,6 +61,7 @@ from novaideo.content.question import Answer
 from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot, remove_ballot_processes, get_ballot_alert_data)
+from novaideo.moderation_hold import hold
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 
@@ -109,6 +110,34 @@ def publish_idea_moderation(context, request, root, **kw):
               subject=subject, body=message)
 
     request.registry.notify(ObjectPublished(object=context))
+
+
+def start_idea_moderation(context, request, root):
+    """Draw the electors and start the moderation ballot of a
+    submitted idea. False when the draw finds nobody."""
+    # get random moderators
+    moderators = get_random_users(ELECTORS_NB, [context.author])
+    if not moderators:
+        return False
+
+    author = context.author
+    start_ballot(
+        context, author, request, root,
+        moderators, 'ideamoderation')
+    alert_data = get_ballot_alert_data(
+        context, request, root, moderators)
+    alert_data.update(get_user_data(author, 'recipient', request))
+    mail_template = root.get_mail_template(
+        'content_submit', author.user_locale)
+    if mail_template:
+        subject = mail_template['subject'].format(
+            **alert_data)
+        message = mail_template['template'].format(
+            **alert_data)
+        alert('email', [root.get_site_sender()], [author.email],
+              subject=subject, body=message)
+
+    return True
 
 
 def archive_idea(context, request, root, appstruct, **kw):
@@ -533,27 +562,9 @@ class SubmitIdea(InfiniteCardinality):
             user.add_submission(context)
 
         root = getSite()
-        # get random moderators
-        moderators = get_random_users(ELECTORS_NB, [context.author])
-        if not moderators:
+        if not start_idea_moderation(context, request, root) and \
+           not hold(context, 'idea', root):
             publish_idea_moderation(context, request, root)
-        else:
-            author = context.author
-            start_ballot(
-                context, author, request, root,
-                moderators, 'ideamoderation')
-            alert_data = get_ballot_alert_data(
-                context, request, root, moderators)
-            alert_data.update(get_user_data(author, 'recipient', request))
-            mail_template = root.get_mail_template(
-                'content_submit', author.user_locale)
-            if mail_template:
-                subject = mail_template['subject'].format(
-                    **alert_data)
-                message = mail_template['template'].format(
-                    **alert_data)
-                alert('email', [root.get_site_sender()], [author.email],
-                      subject=subject, body=message)
 
         return {}
 

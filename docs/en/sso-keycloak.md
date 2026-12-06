@@ -41,7 +41,7 @@ draws two distinct levels from them:
 | Cooperator in good standing | signed in, contributes |
 | Ordinary member who became a Cooperator | same account, the right to write comes at the next login |
 | Cooperator who loses the status | same account, a reader again; the contributions stay, under the same name |
-| Member who leaves the community | refused at the door; the open sessions stop writing at once |
+| Member who leaves the community | refused at the door; every session and the API token are closed at the next request |
 
 ### What a reader can do
 
@@ -184,9 +184,13 @@ then decides what the account may do.
    verifier, single use, valid ten minutes.
 2. **Validation**: ID token claims (`iss`, `aud`, `exp`, `nonce`),
    subject cross-checked with the UserInfo endpoint.
-3. **Door**: the required membership, else refusal — a session
-   possibly open in that browser is closed, and the account, if
-   there is one, stops contributing at once in all the others.
+3. **Status first**: as soon as the groups are known, a right
+   Keycloak no longer vouches for (reading, contributing) is
+   withdrawn from the account already bound — before any other
+   check, so that a login stopped further down (missing address,
+   disabled account) does not leave the former right in place.
+   **Door** next: without the required membership, refusal, and the
+   session of that browser is closed.
 4. **Identity**: the account is found by the **OpenID Connect
    subject** (`sub`), remembered on the Person. A change of address
    in AlirPunkto is therefore followed (the KuneAgi address is
@@ -197,7 +201,9 @@ then decides what the account may do.
    like the address does not count, and if two accounts carry the
    address neither is adopted (the login is refused, for the
    administrator to merge). An address already bound to another
-   identity is refused. Otherwise the account is created exactly as
+   identity is refused. An account already bound is recognised even
+   when the answer carries no address; a first visit without address
+   is refused. Otherwise the account is created exactly as
    `ConfirmRegistration` would: under `principals['users']`,
    pseudonym-first naming, `Member` and self-`Owner` roles, `active`
    state, random local password.
@@ -231,12 +237,103 @@ indefinitely, a proof is only good for `recheck_after` seconds:
 | beyond twice | same | refused; an API token stops working until the next SSO login |
 
 A change of status that **is observed** does not wait for that delay:
-it applies at once to every session. The delay only bounds the case
+it applies at once to every session. In particular, a departure from
+the community observed by Keycloak closes every session and every
+token at its next request, even with `recheck_after = 0`. The delay only bounds the case
 where the member never goes through Keycloak again. Administrators
 and local accounts are not concerned by the redirect.
 
 The default delay, one day, matches AlirPunkto's daily scan;
 shortening it narrows the window at the cost of more round trips.
+
+## API token of a bound account
+
+The holder of a bound account does not know its local password
+(random at creation). Its "API token" page therefore offers to
+**confirm the identity through the SSO** — to every bound account,
+including an administrator or when `local_login` is on (the password
+field is then offered as well):
+
+- Keycloak asks for the authentication again (`prompt=login`,
+  `max_age=0`);
+- KuneAgi requires it (`auth_time`) to be **later than the departure
+  of the request**, thirty seconds of clock skew aside: a session
+  Keycloak merely remembered is not enough;
+- the token can be generated up to **five minutes after the
+  authentication itself** — one deadline, the time spent at Keycloak
+  counts;
+- the confirmation is good **once**. It is recorded on the account
+  in the database and spent in the transaction that writes the
+  token: two simultaneous requests conflict, the second one is
+  retried and finds it spent;
+- only the browser that confirmed spends it: an old form posted
+  from another device is refused without cancelling the confirmation
+  under way.
+
+Local accounts keep typing their password.
+
+GraphQL checks the `X-Api-Key` header whenever it is presented,
+public site or not: it names the account the call runs for, and an
+unknown, revoked, expired **or empty** key gets a 401 instead of
+being served as an anonymous call or under the identity of a cookie
+lying around.
+
+For a web client from another origin, the `OPTIONS` preflight is
+answered before any key check, private site included, and allows the
+`X-Api-Key` header. `graphql.cors_origins` (in `[app:main]`) lists
+the admitted origins, space separated; `*` by default, the
+historical behaviour. The key is an explicit header a browser never
+sends on its own: allowing it does not lend a visitor's cookie
+session to another site.
+
+## Ballots
+
+Electors drawn at random (moderation of ideas, proposals, reports,
+registrations) are drawn among the accounts that **hold the right to
+contribute**. A Cooperator whose proof expired stays eligible —
+voting renews it —; a reader is not.
+
+The rule holds for **every ballot**, not only the drawn ones: the
+college of a working group (admission, exclusion, publication,
+amendments) keeps only its members who are Cooperators, and the vote
+itself is refused to whoever is not or no longer one, site
+administrators included. A request to join a group none of whose
+members can vote is accepted, as for an empty group.
+
+**No elector, no decision.** At go-live that pool may be empty or
+nearly so: while few Cooperators have bound their account, the draw
+finds nobody (the author of a content is never their own elector).
+A site administrator keeps every power of administration without
+being a Cooperator, but enters the pool only as one, like anyone.
+The anonymous author of a content is left out of the draw like a
+named one, their anonymity on screen untouched.
+Once the connector is configured, KuneAgi no longer decides by
+default in that case: the file **stays waiting**, in the state where
+it would wait for its ballot.
+
+| File | Without the connector (historical) | With the connector |
+|---|---|---|
+| idea submitted to moderation | published outright | stays "submitted" |
+| proposal submitted to moderation | published outright | stays "submitted" |
+| moderated registration | accepted outright | stays pending |
+| reported content | report dismissed without a vote | stays reported |
+
+The ballot starts by itself **when the next Cooperator** who can
+vote **signs in through the SSO**: the waiting files are then taken
+up one by one, and their authors get the usual message announcing
+the ballot. A new report on a content already waiting retries the
+draw too. Each hold is written to the application log
+(`moderation: no elector available…`).
+
+Meanwhile the existing remedies stay open: a moderator can archive
+a submitted idea, a site administrator can remove a registration.
+There is no screen to publish or accept a waiting file by authority
+(see *Current limits*).
+
+**Keep `oidc_sso.local_participation = false`.** Setting it to
+`true` to fill the pool would also give unbound local accounts the
+right to publish and vote, without their Cooperator status having
+been checked.
 
 ## Security notes
 
@@ -258,7 +355,14 @@ client secret out of the repository.
   strictly reading.
 - Automatic processing (deadlines, closing of ballots) goes on for
   the contents of a member who became a reader; the member no longer
-  votes in them.
+  votes in them. An elector already appointed who becomes a reader,
+  or a working-group member who became a reader, is still counted in
+  the ballots under way: the early closing waits for them, the
+  deadline takes over.
+- A file waiting for electors (see *Ballots*) has no screen for an
+  administrative decision: it waits for a Cooperator to sign in. If
+  the site lastingly counts a single Cooperator, their own moderated
+  contents will not leave the wait.
 - Pseudonym and name are taken at account creation and not
   resynchronised afterwards; the address is.
 - A change of status that no login comes to observe is only applied

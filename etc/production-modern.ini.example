@@ -74,7 +74,9 @@ sms.service = novaideo.utilities.dummy_sms.DummySMSService
 # oidc_sso.participant_values = cooperatorsGroup
 # Once participant_values is set, a local account never bound to the
 # SSO reads only, like any account without the proof. true lifts that
-# during a transition (historical accounts keep contributing):
+# during a transition (historical accounts keep contributing) — but
+# they then publish and vote without their status being checked. Keep
+# false: a moderated file without elector waits for a Cooperator.
 # oidc_sso.local_participation = false
 # Shown to whoever is refused or reads only (where to become a member
 # or a Cooperator):

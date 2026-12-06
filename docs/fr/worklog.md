@@ -746,3 +746,55 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   de la base livrée, dont le parcours ordinaire → Coopérateur →
   ordinaire par le web, GraphQL et jeton. Non vérifié : vrai realm,
   pile legacy, 3.13/3.14.
+
+- **Second contre-audit du connecteur : révocations (06/12/2026).**
+  Cinq constats, tous confirmés. Un départ de la communauté n'était
+  appliqué qu'au navigateur courant : il est maintenant inscrit sur
+  le compte et ferme chaque session et chaque jeton à la requête
+  suivante. Le statut est appliqué avant tout autre contrôle de la
+  connexion (une réponse sans courriel n'empêche plus une
+  rétrogradation). Les électeurs sont tirés parmi les comptes qui
+  détiennent le droit de contribuer. Un compte SSO obtient son jeton
+  d'API après réauthentification forcée chez Keycloak. GraphQL
+  vérifie `X-Api-Key` aussi sur un site public. Suite 175/175
+  (125 + 50) ; bout en bout 51/51. Non vérifié : vrai realm, pile
+  legacy, 3.13/3.14 sur ce dernier état.
+
+- **Troisième contre-audit du connecteur : jetons (06/12/2026).**
+  Quatre constats confirmés. La confirmation SSO qui autorise un
+  jeton d'API est désormais inscrite sur le compte et consommée dans
+  la transaction d'émission ; `auth_time` doit suivre la demande, et
+  l'échéance (cinq minutes) part de l'authentification. Elle est
+  offerte à tout compte lié. La requête préalable `OPTIONS` de
+  GraphQL est traitée avant tout contrôle et autorise `X-Api-Key`
+  (`graphql.cors_origins`). Décision laissée ouverte : vivier
+  d'électeurs vide à la mise en service. Suite 178/178 (128 + 50) ;
+  bout en bout 52/52, qui a attrapé une régression de route passée
+  sous les tests unitaires.
+- **Quatrième contre-audit du connecteur : vivier vide
+  (06/12/2026).** Trois constats confirmés. Connecteur configuré, un
+  dossier modéré sans électeur (idée, proposition, inscription,
+  signalement) n'est plus tranché d'office : il reste en attente
+  (`novaideo/moderation_hold.py`) et son scrutin démarre à la
+  connexion SSO du prochain Coopérateur ; le guide demande de garder
+  `local_participation = false`. Écart assumé avec l'audit : pas
+  d'écran de décision administrative. La confirmation SSO d'un jeton
+  n'est plus effacée par un formulaire qui ne la porte pas ; un
+  en-tête `X-Api-Key` vide reçoit 401. Suite 184/184 (134 + 50) ;
+  bout en bout 61/61.
+- **Cinquième contre-audit du connecteur : tirage et reprise
+  (06/12/2026).** Quatre constats confirmés, dont deux antérieurs au
+  connecteur. La reprise d'un dossier en attente cherche son propre
+  scrutin ; le tirage écarte le membre derrière un masque et ne
+  retient que des Coopérateurs, administrateurs compris ; la
+  création directe d'une proposition ne meurt plus sur
+  `HTMLParser.unescape` (correctif local pour `html_diff_wrapper`).
+  Suite 189/189 (139 + 50) ; bout en bout 61/61.
+- **Sixième contre-audit du connecteur : collèges et pannes
+  (06/12/2026).** Trois constats confirmés. La règle « seuls les
+  Coopérateurs votent » s'applique à la composition de tout scrutin
+  et au vote, groupes de travail compris. Un scrutin qui ne démarre
+  pas est défait à la main puis signalé (`BallotNotStarted`) : dace
+  valide la transaction à la création d'un processus, aucun point de
+  sauvegarde n'y survit. La marque `reported` n'est posée qu'une
+  fois. Suite 192/192 (141 + 51) ; bout en bout 61/61.

@@ -38,11 +38,20 @@ from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot,
     get_ballot_alert_data)
+from novaideo.moderation_hold import hold
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 
 
 _marker = object()
+
+
+def clear_reported(context):
+    """Take the 'reported' mark off — every occurrence: contents
+    reported several times before the mark was kept unique carry it
+    as many times."""
+    while 'reported' in context.state:
+        context.state.remove('reported')
 
 
 def ignore(context, request, root):
@@ -62,7 +71,7 @@ def ignore(context, request, root):
         report.reindex()
 
     context.init_len_current_reports()
-    context.state.remove('reported')
+    clear_reported(context)
     context.reindex()
 
 
@@ -84,8 +93,48 @@ def censor(context, request, root, **kw):
     adapter = get_current_registry().queryAdapter(
         context, ISignalableObject)
     if adapter is not None:
-        context.state.remove('reported')
+        clear_reported(context)
         adapter.censor(request, ballot_url=kw.get('ballot_url', ''))
+
+
+def start_report_moderation(context, request, root, initiator=None):
+    """Draw the electors and start the ballot on a reported content.
+    False when the draw finds nobody."""
+    author = context.author
+    # get random moderators
+    moderators = get_random_users(ELECTORS_NB, [author])
+    if not moderators:
+        return False
+
+    if initiator is None:
+        # a held report, started later: its last reporter
+        pending = [r for r in getattr(context, 'reports', [])
+                   if 'pending' in r.state]
+        initiator = pending[-1].author if pending else None
+
+    def before_start(b_proc):
+        b_proc.content = context
+
+    start_ballot(
+        context, author, request, root,
+        moderators, 'contentreportdecision',
+        before_start=before_start,
+        initiator=initiator,
+        subjects=[context])
+    alert_data = get_ballot_alert_data(
+        context, request, root, moderators)
+    alert_data.update(get_user_data(author, 'recipient', request))
+    mail_template = root.get_mail_template(
+        'alert_report', author.user_locale)
+    if mail_template:
+        subject = mail_template['subject'].format(
+            **alert_data)
+        message = mail_template['template'].format(
+            **alert_data)
+        alert('email', [root.get_site_sender()], [author.email],
+              subject=subject, body=message)
+
+    return True
 
 
 def report_roles_validation(process, context):
@@ -125,7 +174,9 @@ class Report(InfiniteCardinality):
         report = appstruct['_object_data']
         context.addtoproperty('reports', report)
         report.state.append('pending')
-        context.state.append('reported')
+        # the mark is carried once, however many reports are pending
+        if 'reported' not in context.state:
+            context.state.append('reported')
         grant_roles(user=user, roles=(('Owner', report), ))
         report.setproperty('author', user)
         report.reindex()
@@ -138,34 +189,10 @@ class Report(InfiniteCardinality):
         ballots = [b for b in getattr(context, 'ballot_processes', [])
                    if b.id == 'contentreportdecision']
         if not ballots:
-            moderators = get_random_users(ELECTORS_NB, [context.author])
-            if not moderators:
+            if not start_report_moderation(
+                    context, request, root, initiator=user) and \
+               not hold(context, 'report', root):
                 ignore(context, request, root)
-            else:
-                author = context.author
-
-                def before_start(b_proc):
-                    b_proc.content = context
-
-                start_ballot(
-                    context, author, request, root,
-                    moderators, 'contentreportdecision',
-                    before_start=before_start,
-                    initiator=user,
-                    subjects=[context])
-                alert_data = get_ballot_alert_data(
-                    context, request, root, moderators)
-                alert_data.update(get_user_data(author, 'recipient', request))
-                mail_template = root.get_mail_template(
-                    'alert_report', author.user_locale)
-                if mail_template:
-                    subject = mail_template['subject'].format(
-                        **alert_data)
-                    message = mail_template['template'].format(
-                        **alert_data)
-                    alert('email', [root.get_site_sender()], [author.email],
-                          subject=subject, body=message)
-
 
         return {}
 

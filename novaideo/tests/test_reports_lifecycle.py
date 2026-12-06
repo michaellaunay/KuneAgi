@@ -95,6 +95,25 @@ class TestReportsLifecycle(FunctionalTests):
         self.request.user = self.alice
         self.assertNotIn('reportsmanagement.report', self._uids(draft))
 
+    def test_a_content_is_marked_reported_once(self):
+        from novaideo.content.processes.reports_management.behaviors \
+            import ignore
+        carol = add_user({'first_name': 'Carol', 'last_name': 'C',
+                          'email': 'carol@example.com',
+                          'password': 'carol'}, self.request)
+        self._report()
+        self.request.user = carol
+        self._report()
+        self.assertEqual(self.idea.state.count('reported'), 1)
+        # a content reported twice before the mark was kept unique
+        self.idea.state.append('reported')
+        ignore(self.idea, self.request, self.root)
+        self.assertNotIn('reported', self.idea.state)
+        self.assertIn('published', self.idea.state)
+        self.assertEqual(
+            [list(r.state) for r in self.idea.reports],
+            [['processed'], ['processed']])
+
     def test_report_marks_and_starts_the_ballot(self):
         report = self._report()
         self.assertIn('reported', self.idea.state)

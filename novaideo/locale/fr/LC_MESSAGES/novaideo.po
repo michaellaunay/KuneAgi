@@ -12859,3 +12859,19 @@ msgstr "Se connecter avec"
 
 #~ msgid "${action.title}"
 #~ msgstr "${action.title}"
+
+#: novaideo/views/user_management/api_token.py
+msgid "The single sign-on confirmation is missing or too old. Please confirm again."
+msgstr "La confirmation par l'authentification unique est absente ou trop ancienne. Veuillez confirmer de nouveau."
+
+#: novaideo/views/user_management/templates/display_api_token.pt
+msgid "Your account signs in through the single sign-on: confirm your identity there first, then generate the token within five minutes."
+msgstr "Votre compte se connecte par l'authentification unique : confirmez-y d'abord votre identité, puis générez le jeton dans les cinq minutes."
+
+#: novaideo/views/user_management/templates/display_api_token.pt
+msgid "Confirm with the single sign-on"
+msgstr "Confirmer par l'authentification unique"
+
+#: novaideo/views/user_management/templates/display_api_token.pt
+msgid "Identity confirmed by the single sign-on: you can generate the token now."
+msgstr "Identité confirmée par l'authentification unique : vous pouvez générer le jeton maintenant."

@@ -37,6 +37,7 @@ import json
 
 import pytz
 from pyramid.httpexceptions import HTTPForbidden, HTTPFound
+from persistent.list import PersistentList
 
 from dace.processinstance.activity import BusinessAction
 from dace.util import getAllBusinessAction
@@ -745,3 +746,560 @@ class TestOidcSso(FunctionalTests):
         self.assertFalse(oidc_sso.is_sso_account(second))
         self.assertEqual(len(oidc_sso.find_persons_by_email(
             'twin@example.com')), 2)
+
+    # ------------------------------------------------ rights withdrawn
+
+    def test_leaving_the_community_closes_every_session_and_token(self):
+        from novaideo.graphql.views import auth_user
+        # no delay at all: a recorded departure does not wait for one
+        self._configure(recheck_after='0', **self.LEVELS)
+        _, person = self._sign_in('gone@example.com', self.COOPERATOR)
+        person.api_token = 'tok-gone'
+        person.reindex()
+        self.assertFalse(oidc_sso.access_revoked(person))
+        self.assertIsNone(oidc_sso.recheck_session(self._event(person)))
+        # Keycloak now says the member left — seen from another browser
+        response, _ = self._sign_in('gone@example.com', ['/someGroup'])
+        self.assertIn('@@login', response.location)
+        self.assertTrue(oidc_sso.access_revoked(person))
+        self.assertTrue(oidc_sso.is_reader(person))
+        # the sessions left open are closed at their next request
+        with self.assertRaises(HTTPFound) as caught:
+            oidc_sso.recheck_session(self._event(person))
+        self.assertIn('/oidcsso/login', caught.exception.location)
+        with self.assertRaises(HTTPForbidden):
+            oidc_sso.recheck_session(self._event(person, method='POST'))
+        with self.assertRaises(HTTPForbidden):
+            oidc_sso.recheck_session(self._event(person, xhr=True))
+        # ... and so is the token
+        self.request.user = None
+        self.assertIsNone(auth_user('tok-gone', self.request))
+        self.assertIsNone(self.request.user)
+        # the member comes back: same account, everything reopens
+        _, again = self._sign_in('gone@example.com', self.ORDINARY)
+        self.assertIs(again, person)
+        self.assertFalse(oidc_sso.access_revoked(person))
+        self.assertIsNone(oidc_sso.recheck_session(self._event(person)))
+        self.request.user = None
+        self.assertIs(auth_user('tok-gone', self.request), person)
+
+    def test_a_demotion_is_recorded_before_anything_can_stop_the_login(
+            self):
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('noaddr@example.com', self.COOPERATOR)
+        self.assertFalse(oidc_sso.is_reader(person))
+        # ordinary member now, and the provider sends no address
+        self._prime_session()
+        claims = self._claims('noaddr@example.com', groups=self.ORDINARY)
+        del claims['email']
+        self._wire_provider(claims, userinfo={
+            'sub': claims['sub'], 'groups': self.ORDINARY})
+        response = self._callback()
+        self.assertIs(person.oidc_sso_participant, False)
+        self.assertTrue(oidc_sso.is_reader(person))
+        # a bound account is known by its subject: its holder comes in
+        self.assertEqual(response.location, 'http://example.com/after')
+        self.assertEqual(person.email, 'noaddr@example.com')
+        # a disabled account is demoted all the same
+        _, person = self._sign_in('off@example.com', self.COOPERATOR)
+        person.state.remove('active')
+        response, _ = self._sign_in('off@example.com', self.ORDINARY)
+        self.assertIn('@@login', response.location)
+        self.assertIs(person.oidc_sso_participant, False)
+
+    def test_readers_are_not_drawn_as_electors(self):
+        from novaideo.views.filter import get_random_users
+        self._configure(**self.LEVELS)
+        _, coop = self._sign_in('draw-c@example.com', self.COOPERATOR)
+        _, reader = self._sign_in('draw-r@example.com', self.ORDINARY)
+        local = self._make_member('draw-l@example.com')
+        # a proof of last month still holds the right: voting renews it
+        coop.oidc_sso_checked_at -= datetime.timedelta(days=30)
+        self.assertTrue(oidc_sso.is_reader(coop))
+        self.assertTrue(oidc_sso.holds_participation(coop))
+        for _ in range(5):
+            drawn = get_random_users(50)
+            self.assertIn(coop, drawn)
+            self.assertNotIn(reader, drawn)
+            self.assertNotIn(local, drawn)
+        # without the second level, everyone active is in the pool
+        del self.request.registry.settings['oidc_sso.participant_values']
+        drawn = get_random_users(50)
+        self.assertIn(reader, drawn)
+        self.assertIn(local, drawn)
+
+    # --------------------------------------- the API token of an SSO account
+
+    def _token_action(self, person):
+        self.request.user = person
+        actions = getAllBusinessAction(
+            person, self.request, process_id='usermanagement',
+            node_id='get_api_token')
+        self.assertTrue(actions, 'the token action is not offered')
+        return actions[0]
+
+    def test_an_sso_account_gets_its_token_after_reauthentication(self):
+        self._configure(**self.LEVELS)
+        # an ordinary member: reading through the API is theirs too
+        _, person = self._sign_in('tok@example.com', self.ORDINARY)
+        action = self._token_action(person)
+        # no password works, the local one is random
+        action.execute(person, self.request, {'password': 'guess'})
+        self.assertIsNone(getattr(person, 'api_token', None))
+        action.execute(person, self.request, {})
+        self.assertIsNone(getattr(person, 'api_token', None))
+        # the re-authentication is asked for ...
+        self.request.GET.clear()
+        self.request.GET['reauth'] = '1'
+        location = oidc_sso.begin_login(self.request).location
+        self.assertIn('prompt=login', location)
+        self.assertIn('max_age=0', location)
+        # ... a session Keycloak merely remembered does not count ...
+        import time
+        self.request.session[oidc_sso.SESSION_NONCE] = 'no-1'
+        self.request.session[oidc_sso.SESSION_STATE] = 'st-1'
+        self._wire_provider(self._claims(
+            'tok@example.com', groups=self.ORDINARY,
+            auth_time=time.time() - 3600))
+        self.assertIn('@@login', self._callback().location)
+        self.assertFalse(oidc_sso.reauthenticated(self.request, person))
+        # ... one of this very moment does, once
+        self.request.GET['reauth'] = '1'
+        oidc_sso.begin_login(self.request)
+        self.request.session[oidc_sso.SESSION_NONCE] = 'no-1'
+        self.request.session[oidc_sso.SESSION_STATE] = 'st-1'
+        self._wire_provider(self._claims(
+            'tok@example.com', groups=self.ORDINARY,
+            auth_time=time.time()))
+        self._callback()
+        self.assertTrue(oidc_sso.reauthenticated(self.request, person))
+        other = self._make_member('tok2@example.com')
+        oidc_sso.bind_subject(self.root, other, 'sub-tok2')
+        self.assertFalse(oidc_sso.reauthenticated(self.request, other))
+        self.request.invalidate_cache = True
+        # the proof lives on the account, not in the cookie: a second
+        # request that still carries the cookie of before the first
+        # one finds it spent
+        replayed = dict(self.request.session)
+        self._token_action(person).execute(person, self.request, {})
+        first = person.api_token
+        self.assertTrue(first)
+        self.assertIsNone(person.oidc_sso_reauth)
+        self.request.session.update(replayed)
+        self.assertFalse(oidc_sso.reauthenticated(self.request, person))
+        self._token_action(person).execute(person, self.request, {})
+        self.assertEqual(person.api_token, first)
+        # an ordinary login round trip is not a re-authentication
+        self._sign_in('tok@example.com', self.ORDINARY)
+        self.assertFalse(oidc_sso.reauthenticated(self.request, person))
+
+    def _reauthenticate(self, email, groups, auth_age=0, began_ago=0):
+        import time
+        self.request.GET.clear()
+        self.request.GET['reauth'] = '1'
+        oidc_sso.begin_login(self.request)
+        self.request.session[oidc_sso.SESSION_NONCE] = 'no-1'
+        self.request.session[oidc_sso.SESSION_STATE] = 'st-1'
+        self.request.session[oidc_sso.SESSION_STARTED_AT] -= began_ago
+        self._wire_provider(self._claims(
+            email, groups=groups, email_verified=True,
+            auth_time=time.time() - auth_age))
+        return self._callback()
+
+    def test_one_deadline_counted_from_the_authentication(self):
+        import time
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('clock@example.com', self.ORDINARY)
+        # authenticated two minutes BEFORE the request for it left:
+        # that is the remembered session, however recent
+        response = self._reauthenticate(
+            'clock@example.com', self.ORDINARY, auth_age=120)
+        self.assertIn('@@login', response.location)
+        self.assertFalse(oidc_sso.reauthenticated(self.request, person))
+        # a provider clock a few seconds behind is tolerated
+        self._reauthenticate('clock@example.com', self.ORDINARY,
+                             auth_age=oidc_sso.CLOCK_SKEW - 10)
+        self.assertTrue(oidc_sso.reauthenticated(self.request, person))
+        # the member took four minutes at the provider: one minute is
+        # left here, not five more
+        self._reauthenticate('clock@example.com', self.ORDINARY,
+                             auth_age=240, began_ago=250)
+        deadline = person.oidc_sso_reauth[1]
+        self.assertLess(deadline - time.time(), 61)
+        self.assertGreater(deadline - time.time(), 50)
+        # ... and past the deadline nothing is left
+        person.oidc_sso_reauth = (person.oidc_sso_reauth[0],
+                                  time.time() - 1)
+        self.assertFalse(oidc_sso.reauthenticated(self.request, person))
+        self._token_action(person).execute(person, self.request, {})
+        self.assertIsNone(getattr(person, 'api_token', None))
+
+    def test_every_bound_account_may_confirm_through_the_sso(self):
+        self._configure(**self.LEVELS)
+        _, boss = self._sign_in('root@example.com', self.COOPERATOR)
+        grant_roles(boss, roles=('SiteAdmin',))
+        # the administrator keeps the password door ...
+        self.assertTrue(oidc_sso.local_login_allowed(self.request, boss))
+        # ... and does not know the random password behind it
+        self.assertTrue(oidc_sso.confirms_through_sso(self.request, boss))
+        self.request.invalidate_cache = True
+        self._token_action(boss).execute(boss, self.request, {})
+        self.assertIsNone(getattr(boss, 'api_token', None))
+        self._reauthenticate('root@example.com', self.COOPERATOR)
+        self._token_action(boss).execute(boss, self.request, {})
+        first = boss.api_token
+        self.assertTrue(first)
+        # a password, where one was set, still works for them
+        boss.set_password('known-pass')
+        self._token_action(boss).execute(
+            boss, self.request, {'password': 'known-pass'})
+        self.assertNotEqual(boss.api_token, first)
+        # same thing for any bound account once local_login is on
+        self.request.registry.settings['oidc_sso.local_login'] = 'true'
+        _, person = self._sign_in('both@example.com', self.ORDINARY)
+        self.assertTrue(
+            oidc_sso.confirms_through_sso(self.request, person))
+        self._reauthenticate('both@example.com', self.ORDINARY)
+        self.request.invalidate_cache = True
+        self._token_action(person).execute(person, self.request, {})
+        self.assertTrue(person.api_token)
+
+    def test_a_local_account_still_gets_its_token_with_its_password(self):
+        self._configure(**self.LEVELS)
+        local = self._make_member('toklocal@example.com')
+        action = self._token_action(local)
+        action.execute(local, self.request, {'password': 'wrong'})
+        self.assertIsNone(getattr(local, 'api_token', None))
+        action.execute(local, self.request, {'password': 'adapass'})
+        self.assertTrue(local.api_token)
+
+    def test_a_stale_form_does_not_cancel_the_confirmation(self):
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('two@example.com', self.ORDINARY)
+        self._reauthenticate('two@example.com', self.ORDINARY)
+        confirmed = dict(self.request.session)
+        record = person.oidc_sso_reauth
+        # another browser of the same member posts an old form: it
+        # does not carry the confirmation, or carries a former one
+        for stale in (None, 'ticket-of-yesterday'):
+            self.request.session.pop(oidc_sso.SESSION_REAUTH_NONCE, None)
+            if stale:
+                self.request.session[oidc_sso.SESSION_REAUTH_NONCE] = stale
+            self._token_action(person).execute(person, self.request, {})
+            self.assertIsNone(getattr(person, 'api_token', None))
+            self.assertEqual(person.oidc_sso_reauth, record)
+        # the browser that confirmed still gets its token, once
+        self.request.session.update(confirmed)
+        self._token_action(person).execute(person, self.request, {})
+        self.assertTrue(person.api_token)
+        self.assertIsNone(person.oidc_sso_reauth)
+
+    # ------------------------------------------- no elector, no decision
+
+    def _submit_idea(self, title):
+        actions = getAllBusinessAction(
+            self.root, self.request, process_id='ideamanagement',
+            node_id='creat')
+        actions[0].execute(self.root, self.request, {
+            '_object_data': Idea(title=title, text='Text',
+                                 keywords=['k1'])})
+        idea = self.root.ideas[-1]
+        submit = getAllBusinessAction(
+            idea, self.request, process_id='ideamanagement',
+            node_id='submit')
+        submit[0].execute(idea, self.request, {})
+        return idea
+
+    def test_without_elector_the_file_waits_for_one(self):
+        from substanced.util import get_oid
+        from novaideo import moderation_hold
+        self._configure(**self.LEVELS)
+        self.request.moderate_ideas = True
+        self.root.content_to_moderate = ['idea', 'proposal']
+        _, author = self._sign_in('hold-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Held')
+        # nobody to vote: neither published nor refused, it waits
+        self.assertEqual(list(idea.state), ['submitted'])
+        self.assertFalse(idea.ballot_processes)
+        self.assertEqual(moderation_hold.held(self.root),
+                         [('idea', get_oid(idea))])
+        # a reader is no elector, the author is not their own
+        self._sign_in('hold-r@example.com', self.ORDINARY)
+        self._sign_in('hold-a@example.com', self.COOPERATOR)
+        self.assertFalse(idea.ballot_processes)
+        self.assertEqual(len(moderation_hold.held(self.root)), 1)
+        # a Cooperator signs in: the ballot starts, with them in it
+        _, elector = self._sign_in('hold-c@example.com', self.COOPERATOR)
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertEqual(list(idea.state), ['submitted'])
+        self.assertEqual(moderation_hold.held(self.root), [])
+        self.assertTrue(has_role(
+            user=elector, role=('LocalModerator', idea),
+            ignore_superiors=True))
+
+    def test_a_held_file_decided_meanwhile_is_dropped(self):
+        from novaideo import moderation_hold
+        self._configure(**self.LEVELS)
+        self.request.moderate_ideas = True
+        self.root.content_to_moderate = ['idea', 'proposal']
+        self._sign_in('gone-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Archived meanwhile')
+        idea.state = PersistentList(['archived'])
+        self._sign_in('gone-c@example.com', self.COOPERATOR)
+        self.assertFalse(idea.ballot_processes)
+        self.assertEqual(moderation_hold.held(self.root), [])
+
+    def test_a_ballot_that_cannot_start_leaves_the_sign_in_alone(self):
+        from novaideo import moderation_hold
+        self._configure(**self.LEVELS)
+        self.request.moderate_ideas = True
+        self.root.content_to_moderate = ['idea', 'proposal']
+        self._sign_in('boom-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Boom')
+
+        def boom(context, request, root):
+            context.state = PersistentList(['published'])
+            raise RuntimeError('boom')
+
+        saved = dict(moderation_hold.STARTERS)
+        moderation_hold.STARTERS['idea'] = (__name__, '_boom')
+        globals()['_boom'] = boom
+        try:
+            response, _ = self._sign_in(
+                'boom-c@example.com', self.COOPERATOR)
+        finally:
+            moderation_hold.STARTERS.update(saved)
+            del globals()['_boom']
+        self.assertEqual(response.location, 'http://example.com/after')
+        # rolled back, and still waiting
+        self.assertEqual(list(idea.state), ['submitted'])
+        self.assertEqual(len(moderation_hold.held(self.root)), 1)
+
+    def test_another_ballot_does_not_stand_for_the_awaited_one(self):
+        from novaideo import moderation_hold
+
+        class Ballot(object):
+            def __init__(self, id):
+                self.id = id
+
+        class Content(object):
+            __parent__ = object()
+            state = ['published', 'reported']
+            ballot_processes = [Ballot('workinggroupadmission')]
+
+        content = Content()
+        # a reported proposal under a vote of its working group still
+        # waits for the ballot on its report
+        self.assertTrue(moderation_hold.still_waiting(content, 'report'))
+        content.ballot_processes = [Ballot('contentreportdecision')]
+        self.assertFalse(moderation_hold.still_waiting(content, 'report'))
+        content.ballot_processes = []
+        content.state = ['published']
+        self.assertFalse(moderation_hold.still_waiting(content, 'report'))
+
+    def test_an_anonymous_author_is_not_their_own_elector(self):
+        from novaideo.views.filter import get_random_users
+        self._configure(**self.LEVELS)
+        _, author = self._sign_in('mask-a@example.com', self.COOPERATOR)
+        _, other = self._sign_in('mask-o@example.com', self.COOPERATOR)
+        self.root.anonymisation = True
+        mask = author.get_mask(self.root)
+        self.assertIsNot(mask, author)
+        for _ in range(5):
+            drawn = get_random_users(50, [mask])
+            self.assertNotIn(author, drawn)
+            self.assertIn(other, drawn)
+
+    def test_an_administrator_is_drawn_only_as_a_cooperator(self):
+        from novaideo.views.filter import get_random_users
+        self._configure(**self.LEVELS)
+        boss = self._make_member('draw-boss@example.com')
+        grant_roles(boss, roles=('SiteAdmin',))
+        # every power of administration, and the right to contribute
+        self.assertFalse(oidc_sso.is_reader(boss))
+        self.assertTrue(oidc_sso.holds_participation(boss))
+        # ... but no seat in a ballot without the status
+        self.assertFalse(oidc_sso.may_be_drawn(boss))
+        self.assertNotIn(boss, get_random_users(50))
+        _, chief = self._sign_in('draw-chief@example.com', self.COOPERATOR)
+        grant_roles(chief, roles=('SiteAdmin',))
+        self.assertIn(chief, get_random_users(50))
+        _, chief = self._sign_in('draw-chief@example.com', self.ORDINARY)
+        self.assertNotIn(chief, get_random_users(50))
+
+    def test_the_text_of_a_proposal_can_be_normalized(self):
+        # HTMLParser.unescape left Python in 3.9: creating a proposal
+        # died in html_diff_wrapper.normalize_text
+        import html_diff_wrapper
+        self.assertEqual(
+            html_diff_wrapper.normalize_text('<p>a &amp; b &eacute;</p>'),
+            html_diff_wrapper.normalize_text('<p>a &amp; b \xe9</p>'))
+        _, diff = html_diff_wrapper.render_html_diff(
+            '<p>one</p>', '<p>one two</p>', 'x')
+        self.assertIn('two', diff)
+
+    def test_a_proposal_can_be_created_directly(self):
+        from novaideo.content.proposal import Proposal
+        self._configure(**self.LEVELS)
+        # direct creation is the site administrators' (the others
+        # start from an idea)
+        _, boss = self._sign_in('prop@example.com', self.COOPERATOR)
+        grant_roles(boss, roles=('SiteAdmin',))
+        self.request.invalidate_cache = True
+        actions = getAllBusinessAction(
+            self.root, self.request, process_id='proposalmanagement',
+            node_id='creat')
+        self.assertTrue(actions, 'the account cannot create a proposal')
+        actions[0].execute(self.root, self.request, {
+            '_object_data': Proposal(
+                title='P', text='<p>caf&eacute; &amp; th&eacute;</p>',
+                keywords=['k1']),
+            'related_ideas': []})
+        proposal = self.root.proposals[-1]
+        self.assertIn('draft', proposal.state)
+        self.assertIn('caf\xe9 & th\xe9'.replace('&', '&amp;'),
+                      proposal.text)
+
+    def test_a_seat_in_any_ballot_is_a_cooperators(self):
+        from novaideo.content.ballot import Ballot
+        from novaideo.content.processes.ballot_processes import (
+            vote_processsecurity_validation)
+        self._configure(**self.LEVELS)
+        _, coop = self._sign_in('seat-c@example.com', self.COOPERATOR)
+        _, masked = self._sign_in('seat-m@example.com', self.COOPERATOR)
+        # an administrator signed in as an ordinary member, and a
+        # member of a working group who lost the status meanwhile
+        _, boss = self._sign_in('seat-b@example.com', self.ORDINARY)
+        grant_roles(boss, roles=('SiteAdmin',))
+        _, former = self._sign_in('seat-f@example.com', self.ORDINARY)
+        self.root.anonymisation = True
+        mask = masked.get_mask(self.root)
+        former_mask = former.get_mask(self.root)
+        self.assertFalse(oidc_sso.is_reader(boss))
+        self.assertFalse(oidc_sso.may_vote(boss))
+        # the college of a working group is its members: composed
+        # here as the working-group ballots compose it
+        members = [coop, boss, former, mask, former_mask]
+        self.assertEqual(oidc_sso.eligible_electors(members),
+                         [coop, mask])
+        self.request.user = coop
+        idea = self._create_idea('Subject of the ballot')
+        ballot = Ballot('Referendum', members, [idea],
+                        datetime.timedelta(days=1))
+        idea.addtoproperty('ballots', ballot)
+        self.assertEqual(list(ballot.report.electors), [coop, mask])
+
+        # ... and a seat held from before does not vote
+        ballot.report.addtoproperty('electors', boss)
+
+        class Process(object):
+            pass
+
+        process = Process()
+        process.ballot = ballot
+        self.request.user = boss
+        self.request.invalidate_cache = True
+        self.assertFalse(
+            vote_processsecurity_validation(process, idea))
+        self.request.user = coop
+        self.assertTrue(
+            vote_processsecurity_validation(process, idea))
+
+    def test_a_ballot_that_fails_to_start_keeps_the_file_waiting(self):
+        from dace.processinstance.process import Process
+        from novaideo import moderation_hold
+        self._configure(**self.LEVELS)
+        self.request.moderate_ideas = True
+        self.root.content_to_moderate = ['idea', 'proposal']
+        self._sign_in('fail-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Engine down')
+        self.assertEqual(len(moderation_hold.held(self.root)), 1)
+        # the voting engine fails once: execute_action answers False
+        original = Process.execute_action
+        Process.execute_action = lambda *args, **kw: False
+        try:
+            response, elector = self._sign_in(
+                'fail-c@example.com', self.COOPERATOR)
+        finally:
+            Process.execute_action = original
+        # the sign-in went through, nothing half started is left
+        self.assertEqual(response.location, 'http://example.com/after')
+        self.assertEqual(len(moderation_hold.held(self.root)), 1)
+        self.assertFalse(idea.ballot_processes)
+        self.assertFalse(has_role(
+            user=elector, role=('LocalModerator', idea),
+            ignore_superiors=True))
+        # the engine is back: the next sign-in starts the ballot
+        self._sign_in('fail-c@example.com', self.COOPERATOR)
+        self.assertEqual(moderation_hold.held(self.root), [])
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertTrue(has_role(
+            user=elector, role=('LocalModerator', idea),
+            ignore_superiors=True))
+
+    def test_without_the_connector_nothing_is_held(self):
+        from novaideo import moderation_hold
+        self.request.moderate_ideas = True
+        self.root.content_to_moderate = ['idea', 'proposal']
+        self.request.user = self._make_member('legacy@example.com')
+        idea = self._submit_idea('Historical')
+        # the first member of a site: published, as it always was
+        self.assertIn('published', idea.state)
+        self.assertEqual(moderation_hold.held(self.root), [])
+
+    def test_an_empty_key_is_a_key(self):
+        from pyramid.httpexceptions import HTTPUnauthorized
+        from novaideo.graphql.views import graphqlview
+        self.root.only_for_members = False
+        self.request.user = self._make_member('cookie@example.com')
+        self.request.method = 'POST'
+        self.request.headers['X-Api-Key'] = ''
+        response = graphqlview(self.root, self.request)
+        self.assertIsInstance(response, HTTPUnauthorized)
+
+    def test_a_presented_key_is_always_checked(self):
+        from pyramid.httpexceptions import HTTPUnauthorized
+        from novaideo.graphql.views import graphqlview
+        self.root.only_for_members = False
+        self.request.user = None
+        self.request.method = 'POST'
+        self.request.headers['X-Api-Key'] = 'no-such-key'
+        response = graphqlview(self.root, self.request)
+        self.assertIsInstance(response, HTTPUnauthorized)
+
+    def test_the_preflight_is_answered_before_any_key(self):
+        from novaideo.graphql.views import cors_headers, graphqlview
+        settings = self.request.registry.settings
+        self.request.user = None
+        self.request.method = 'OPTIONS'
+        for private in (False, True):
+            self.root.only_for_members = private
+            response = graphqlview(self.root, self.request)
+            self.assertEqual(response.status_int, 200)
+            headers = dict(response.headerlist)
+            self.assertEqual(headers['Access-Control-Allow-Origin'], '*')
+            self.assertIn('X-Api-Key',
+                          headers['Access-Control-Allow-Headers'])
+        self.root.only_for_members = False
+        # ... and it is this view the route serves
+        views = [item['callable'] for item in
+                 self.request.registry.introspector.get_category('views')
+                 for item in [item['introspectable']]
+                 if item.get('route_name') == 'graphql']
+        self.assertEqual(len(views), 2)
+        self.assertEqual(set(views), {graphqlview})
+        # a list of origins: only those are answered
+        settings['graphql.cors_origins'] = \
+            'https://app.example.org https://m.example.org'
+        try:
+            self.request.headers['Origin'] = 'https://m.example.org'
+            headers = dict(cors_headers(self.request))
+            self.assertEqual(headers['Access-Control-Allow-Origin'],
+                             'https://m.example.org')
+            self.assertEqual(headers['Vary'], 'Origin')
+            self.request.headers['Origin'] = 'https://evil.example.org'
+            headers = dict(cors_headers(self.request))
+            self.assertNotIn('Access-Control-Allow-Origin', headers)
+            self.assertNotIn('Access-Control-Allow-Headers', headers)
+        finally:
+            del settings['graphql.cors_origins']

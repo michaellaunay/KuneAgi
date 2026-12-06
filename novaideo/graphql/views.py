@@ -22,11 +22,14 @@ from .schema import schema, get_user_by_token
 
 def auth_user(token, request):
     current_user = None
-    user = get_user_by_token(token)
-    if user is not None and \
+    user = get_user_by_token(token) if token else None
+    if user is None:
+        return None
+
+    if \
        not api_access_allowed(user, request.registry):
-        # an SSO account whose last proof is too old: the token is
-        # refused until the member signs in again (what the account
+        # an SSO account that left, or whose last proof is too old:
+        # the token is refused until the member signs in again (what the account
         # may DO is decided at action validation, as on the web)
         return None
 
@@ -36,6 +39,33 @@ def auth_user(token, request):
         request.user = current_user
 
     return current_user
+
+
+def cors_headers(request):
+    """The cross-origin headers of the GraphQL endpoint.
+
+    ``graphql.cors_origins`` lists the origins allowed to call it from
+    a browser (space separated; ``*``, the default, allows any — the
+    historical behaviour). ``X-Api-Key`` is an explicit header, never
+    sent by a browser on its own: allowing it does not lend a
+    visitor's cookie session to another site, for which no
+    ``Access-Control-Allow-Credentials`` is ever sent.
+    """
+    allowed = str(request.registry.settings.get(
+        'graphql.cors_origins', '*')).split()
+    origin = request.headers.get('Origin', '')
+    if '*' in allowed:
+        headers = [('Access-Control-Allow-Origin', '*')]
+    elif origin and origin in allowed:
+        headers = [('Access-Control-Allow-Origin', origin),
+                   ('Vary', 'Origin')]
+    else:
+        return [('Vary', 'Origin')]
+    headers.extend((
+        ('Access-Control-Allow-Headers', 'Content-Type, X-Api-Key'),
+        ('Access-Control-Allow-Methods', 'POST, OPTIONS'),
+    ))
+    return headers
 
 
 @view_config(
@@ -48,29 +78,34 @@ def auth_user(token, request):
     renderer='json'
 )
 def graphqlview(context, request):  #pylint: disable=W0613
-    token = request.headers.get('X-Api-Key', '')
-    is_private = getattr(request.root, 'only_for_members', False)
-    if is_private and not auth_user(token, request):
-        response = HTTPUnauthorized()
-        response.content_type = 'application/json'
-        return response
-
     if request.method == 'OPTIONS':
+        # the preflight carries neither key nor cookie: it is answered
+        # before any of them is asked for, private site included
         response = Response(status=200, body=b'')
         response.headerlist = []  # we have to reset headerlist
-        response.headerlist.extend(
-            (
-                ('Access-Control-Allow-Origin', '*'),
-                ('Access-Control-Allow-Headers', 'Content-Type'),
-            )
-        )
-    else:
-        solver = graphql_wsgi(schema)
-        response = solver(request)
-        response.headerlist.append(
-            ('Access-Control-Allow-Origin', '*')
-        )
+        response.headerlist.extend(cors_headers(request))
+        return response
 
+    token = request.headers.get('X-Api-Key', '')
+    is_private = getattr(request.root, 'only_for_members', False)
+    # a key that is presented is always checked: on a public site too
+    # it names the account the call runs for, and a key that does not
+    # (or no longer) open anything is refused rather than served as
+    # an anonymous call
+    # ... and so is an empty one: a client that sends the header
+    # means to be named by it, never by a cookie lying around
+    presented = 'X-Api-Key' in request.headers
+    authenticated = auth_user(token, request) if token else None
+    if (is_private or presented) and not authenticated:
+        response = HTTPUnauthorized()
+        response.content_type = 'application/json'
+        # readable by the calling page, which must learn of the refusal
+        response.headerlist.extend(cors_headers(request))
+        return response
+
+    solver = graphql_wsgi(schema)
+    response = solver(request)
+    response.headerlist.extend(cors_headers(request))
     return response
 
 

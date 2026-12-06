@@ -76,6 +76,8 @@ from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot, remove_ballot_processes,
     get_ballot_alert_data)
+from novaideo.moderation_hold import hold
+from novaideo.oidc_sso import eligible_electors
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 from novaideo.content.processes.member_notation_management import (
@@ -346,6 +348,36 @@ def publish_proposal_moderation(context, request, root, **kw):
 
     request.registry.notify(ObjectPublished(object=context))
     return not_published_ideas
+
+
+def start_proposal_moderation(context, request, root):
+    """Draw the electors and start the moderation ballot of a
+    submitted proposal. False when the draw finds nobody."""
+    author = context.author
+    # get random moderators
+    moderators = get_random_users(ELECTORS_NB, [author])
+    if not moderators:
+        return False
+
+    start_ballot(
+        context, author, request, root,
+        moderators, 'proposalmoderation',
+        initiator=author,
+        subjects=[context])
+    alert_data = get_ballot_alert_data(
+        context, request, root, moderators)
+    alert_data.update(get_user_data(author, 'recipient', request))
+    mail_template = root.get_mail_template(
+        'content_submit', author.user_locale)
+    if mail_template:
+        subject = mail_template['subject'].format(
+            **alert_data)
+        message = mail_template['template'].format(
+            **alert_data)
+        alert('email', [root.get_site_sender()], [author.email],
+              subject=subject, body=message)
+
+    return True
 
 
 def archive_proposal_moderation(context, request, root, appstruct, **kw):
@@ -691,36 +723,15 @@ class SubmitProposalModeration(InfiniteCardinality):
         context.submitted_appstruct = PersistentDict(appstruct)
         context.reindex()
         root = getSite()
-        user = context.author
-        # get random moderators
-        moderators = get_random_users(ELECTORS_NB, [context.author])
-        if not moderators:
+        if start_proposal_moderation(context, request, root) or \
+           hold(context, 'proposal', root):
+            request.registry.notify(ActivityExecuted(
+                self, [context], get_current()))
+        else:
             not_published_ideas = publish_proposal_moderation(
                 context, request, root)
             request.registry.notify(ActivityExecuted(
                 self, not_published_ideas, get_current()))
-        else:
-            author = context.author
-            start_ballot(
-                context, author, request, root,
-                moderators, 'proposalmoderation',
-                initiator=user,
-                subjects=[context])
-            alert_data = get_ballot_alert_data(
-                context, request, root, moderators)
-            alert_data.update(get_user_data(author, 'recipient', request))
-            mail_template = root.get_mail_template(
-                'content_submit', author.user_locale)
-            if mail_template:
-                subject = mail_template['subject'].format(
-                    **alert_data)
-                message = mail_template['template'].format(
-                    **alert_data)
-                alert('email', [root.get_site_sender()], [author.email],
-                      subject=subject, body=message)
-
-            request.registry.notify(ActivityExecuted(
-                self, [context], get_current()))
 
         return {}
 
@@ -1536,7 +1547,9 @@ class Participate(InfiniteCardinality):
         if not getattr(root, 'working_group_composition_control', True):
             accept_participation(context, request, member, root)
         else:
-            moderators = working_group.members
+            # the members who may vote: without any, as in an empty
+            # group, nobody is entitled to object
+            moderators = eligible_electors(working_group.members)
             if not moderators:
                 accept_participation(context, request, member, root)
             else:

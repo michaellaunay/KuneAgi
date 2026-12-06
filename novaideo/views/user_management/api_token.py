@@ -12,7 +12,7 @@ from dace.processinstance.core import DEFAULTMAPPING_ACTIONS_VIEWS
 from dace.objectofcollaboration.principal.util import get_current
 from pontus.default_behavior import Cancel
 from pontus.form import FormView
-from pontus.schema import select, Schema
+from pontus.schema import select, omit, Schema
 from pontus.view import BasicView
 from pontus.view_operation import MultipleView
 
@@ -20,6 +20,15 @@ from novaideo.content.processes.user_management.behaviors import GetAPIToken
 from novaideo.content.person import PersonSchema, Person
 from novaideo.widget import SimpleMappingtWidget
 from novaideo import _
+from novaideo.oidc_sso import (
+    confirms_through_sso, local_login_allowed, reauth_url,
+    reauthenticated)
+
+
+def _sso_only(request, context):
+    """Is the SSO the only way this account can confirm?"""
+    return confirms_through_sso(request, context) and \
+        not local_login_allowed(request, context)
 
 
 class DisplayAPITokenStudyReport(BasicView):
@@ -30,12 +39,22 @@ class DisplayAPITokenStudyReport(BasicView):
 
     def update(self):
         result = {}
+        sso = confirms_through_sso(self.request, self.context)
+        sso_only = _sso_only(self.request, self.context)
         if 'invalid_password' in self.request.GET:
             self.request.sdiapi.flash(
+                _('The single sign-on confirmation is missing or too '
+                  'old. Please confirm again.') if sso_only else
                 _('Your password is incorrect. Please try again'), 'danger')
 
         values = {
-            'api_token': getattr(self.context, 'api_token', None)
+            'api_token': getattr(self.context, 'api_token', None),
+            'sso': sso,
+            'sso_confirmed': sso and reauthenticated(
+                self.request, self.context),
+            'sso_confirm_url': reauth_url(
+                self.request, self.request.resource_url(
+                    self.context, '@@get_api_token')) if sso else None,
         }
         body = self.content(args=values, template=self.template)['body']
         item = self.adapt_item(body, self.viewid)
@@ -61,6 +80,13 @@ class EditAPITokenView(FormView):
     formid = 'formgetapitoken'
     name = 'get_api_token'
     css_class = 'panel-transparent'
+
+    def before_update(self):
+        if _sso_only(self.request, self.context):
+            # no password to ask: the single sign-on confirmed it
+            self.schema = omit(self.schema, ['password'])
+
+        return super(EditAPITokenView, self).before_update()
 
 
 @view_config(

@@ -66,6 +66,7 @@ from novaideo.role import get_authorized_roles
 from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot, remove_ballot_processes, get_ballot_alert_data)
+from novaideo.moderation_hold import hold
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 from novaideo.adapters import EXTRACTION_ATTR
@@ -191,8 +192,30 @@ class GetAPIToken(InfiniteCardinality):
     state_validation = edit_state_validation
 
     def start(self, context, request, appstruct, **kw):
-        password = appstruct['password']
-        if context.check_password(password):
+        from novaideo.oidc_sso import (
+            confirms_through_sso, consume_reauthentication,
+            local_login_allowed, reauthenticated)
+        if confirms_through_sso(request, context):
+            # an account bound to the SSO does not know its local
+            # password (random at creation): a re-authentication at
+            # the provider stands in for it — once, spent here, in
+            # the transaction that writes the token
+            confirmed = reauthenticated(request, context)
+            if confirmed:
+                # spent with the token it vouches for, in this
+                # transaction — and only by the browser that holds
+                # it: a stale form posted from elsewhere must not
+                # cancel a confirmation it does not carry
+                consume_reauthentication(request, context)
+            if not confirmed and local_login_allowed(request, context):
+                # where the password door is open too (site
+                # administrator, local_login), it still works
+                password = appstruct.get('password') or ''
+                confirmed = bool(password) and \
+                    context.check_password(password)
+        else:
+            confirmed = context.check_password(appstruct['password'])
+        if confirmed:
             context.api_token = uuid.uuid4().hex
             context.reindex()
             return {
@@ -687,6 +710,39 @@ class AlertRegistration(ElementaryAction):
         return HTTPFound(request.resource_url(context, "@@index"))
 
 
+def start_registration_moderation(preregistration, request, root):
+    """Draw the electors and start the ballot on a registration.
+    False when the draw finds nobody."""
+    # get random moderators
+    moderators = get_random_users(ELECTORS_NB)
+    if not moderators:
+        return False
+
+    def before_start(b_proc):
+        b_proc.registration = preregistration
+
+    ballot_proc = start_ballot(
+        preregistration, preregistration, request, root,
+        moderators, 'registrationmoderation',
+        before_start=before_start)
+    report = get_registration_ballot_report(ballot_proc)
+    alert_data = get_ballot_alert_data(
+        preregistration, request, root, moderators)
+    alert_data.update(get_user_data(
+        preregistration, 'recipient', request))
+    date_send_id_data_obj = get_date_send_id_data(
+        root, alert_data['duration'], request)
+    alert_data['date_send_id_data'] = date_send_id_data_obj['date_deadline_str']
+    nb_days_deadline = date_send_id_data_obj['nb_days_deadline'] - 1
+    report.date_send_id_data = date_send_id_data_obj['date_deadline']
+    if nb_days_deadline >= 1:
+        start_registration_alert(
+            preregistration, ballot_proc, alert_data, date_send_id_data_obj['date_deadline'])
+
+    alert_user(request, preregistration, alert_data)
+    return True
+
+
 class Registration(InfiniteCardinality):
     submission_title = _('Save')
     context = INovaIdeoApplication
@@ -713,38 +769,16 @@ class Registration(InfiniteCardinality):
         if not getattr(root, 'moderate_registration', False):
             accept()
         else:
-            # get random moderators
-            moderators = get_random_users(ELECTORS_NB)
-            if not moderators:
+            # the ballot sends the under-review notification; a held
+            # registration gets it when its ballot starts; the
+            # historical no-electors fallback sends the confirmation
+            # through accept()
+            if not start_registration_moderation(
+                    preregistration, request, root) and \
+               not hold(preregistration, 'registration', root):
                 preregistration.state = PersistentList(['accepted'])
                 preregistration.reindex()
                 accept()
-            else:
-                def before_start(b_proc):
-                    b_proc.registration = preregistration
-
-                ballot_proc = start_ballot(
-                    preregistration, preregistration, request, root,
-                    moderators, 'registrationmoderation',
-                    before_start=before_start)
-                report = get_registration_ballot_report(ballot_proc)
-                alert_data = get_ballot_alert_data(
-                    preregistration, request, root, moderators)
-                alert_data.update(get_user_data(
-                    preregistration, 'recipient', request))
-                date_send_id_data_obj = get_date_send_id_data(
-                    root, alert_data['duration'], request)
-                alert_data['date_send_id_data'] = date_send_id_data_obj['date_deadline_str']
-                nb_days_deadline = date_send_id_data_obj['nb_days_deadline'] - 1
-                report.date_send_id_data = date_send_id_data_obj['date_deadline']
-                if nb_days_deadline >= 1:
-                    start_registration_alert(
-                        preregistration, ballot_proc, alert_data, date_send_id_data_obj['date_deadline'])
-
-                # under-review notification: ballot branch only — the
-                # no-electors fallback already sent the confirmation
-                # through accept() (alert_data is ballot-bound)
-                alert_user(request, preregistration, alert_data)
 
         request.registry.notify(ActivityExecuted(
             self, [preregistration], None))

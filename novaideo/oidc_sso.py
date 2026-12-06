@@ -146,6 +146,22 @@ SUBJECT_ATTR = 'oidc_sso_sub'
 CHECKED_ATTR = 'oidc_sso_checked_at'
 #: Person attribute: did the last proof carry the right to contribute?
 PARTICIPANT_ATTR = 'oidc_sso_participant'
+#: Person attribute: False once Keycloak said the account is outside
+#: the door — every session and token of the account is then closed.
+ADMITTED_ATTR = 'oidc_sso_admitted'
+SESSION_REAUTH = 'oidc_sso.reauth'
+SESSION_REAUTH_NONCE = 'oidc_sso.reauth_nonce'
+#: Person attribute: ``(nonce, deadline)`` of the re-authentication
+#: still to be spent. Kept in the database, not in the session cookie:
+#: spending it is a write on the Person, in the transaction of the
+#: step it vouches for, so two simultaneous requests cannot both use
+#: it (the second one conflicts, is retried, and finds it spent).
+REAUTH_ATTR = 'oidc_sso_reauth'
+#: How long after the AUTHENTICATION ITSELF (``auth_time``) a forced
+#: re-authentication vouches for a sensitive step, in seconds.
+REAUTH_TTL = 300
+#: Tolerated difference between the provider's clock and ours.
+CLOCK_SKEW = 30
 #: Site-root attribute: ``sub`` -> oid of the Person.
 SUBJECTS_ATTR = 'oidc_sso_subjects'
 #: Open sessions are re-proved once a day unless configured otherwise.
@@ -305,6 +321,8 @@ def begin_login(request):
     request.session[SESSION_STARTED_AT] = time.time()
     request.session[SESSION_CAME_FROM] = safe_came_from(
         request, request.params.get('came_from'))
+    reauth = bool(request.params.get('reauth'))
+    request.session[SESSION_REAUTH] = reauth
     query = [
         ('response_type', 'code'),
         ('client_id', conf['client_id']),
@@ -315,6 +333,10 @@ def begin_login(request):
         ('code_challenge', challenge),
         ('code_challenge_method', 'S256'),
     ]
+    if reauth:
+        # the member proves the identity again, whatever the state of
+        # the Keycloak session (OpenID Connect Core 3.1.2.1)
+        query.extend([('prompt', 'login'), ('max_age', '0')])
     try:  # py3
         from urllib.parse import urlencode
     except ImportError:  # pragma: no cover
@@ -644,6 +666,8 @@ def finish_login(request):
     nonce = request.session.pop(SESSION_NONCE, None)
     verifier = request.session.pop(SESSION_VERIFIER, None)
     started_at = request.session.pop(SESSION_STARTED_AT, None)
+    reauth = request.session.pop(SESSION_REAUTH, False)
+    request.session.pop(SESSION_REAUTH_NONCE, None)
     if request.params.get('error'):
         return _fail(request, 'SSO refused: '
                      + str(request.params.get('error')))
@@ -681,19 +705,30 @@ def finish_login(request):
     merged.update(claims)
     merged.update(userinfo)
 
-    if not has_access(conf, merged):
-        # refused at the door: the session of this browser is closed,
-        # and the account, if there is one, stops contributing in
-        # every other session at once
-        known = find_person_by_subject(getSite(), merged['sub'])
-        if known is not None:
+    # The status first, and on the account of record: whatever stops
+    # this login further down (a missing address, a disabled account),
+    # a right Keycloak no longer vouches for is withdrawn at once from
+    # every session and token of the account.
+    admitted = has_access(conf, merged)
+    participant = admitted and may_contribute(conf, merged)
+    known = find_person_by_subject(getSite(), merged['sub'])
+    if known is not None:
+        if not admitted:
+            setattr(known, ADMITTED_ATTR, False)
+        if not participant:
             setattr(known, PARTICIPANT_ATTR, False)
+    if not admitted:
+        # refused at the door: the session of this browser is closed
         log.warning('oidc_sso: account outside the required %s',
                     access_gate(conf)[0])
         return _fail(request, _denied(request, conf),
                      headers=forget(request))
 
-    email = (merged.get('email') or '').strip().lower()
+    email = _normal_email(merged.get('email'))
+    if not email and known is not None:
+        # an account already bound is known by its subject: a provider
+        # answer without address does not lock its holder out
+        email = _normal_email(getattr(known, 'email', None))
     if not email:
         return _fail(request, 'SSO account has no e-mail address')
     merged['email'] = email
@@ -706,16 +741,37 @@ def finish_login(request):
             request,
             _('Disabled account! Contact the site administrator '
               'to activate your account.'))
+    if reauth:
+        # asked to prove the identity again: the authentication must
+        # have happened AFTER the request for it left (clock skew
+        # aside), not be a session Keycloak remembered
+        try:
+            auth_time = float(claims.get('auth_time'))
+            fresh = float(started_at) - CLOCK_SKEW <= auth_time \
+                <= time.time() + CLOCK_SKEW
+        except (TypeError, ValueError):
+            fresh = False
+        if not fresh:
+            return _fail(request, 'SSO re-authentication not confirmed '
+                         'by the provider')
+        # one deadline, counted from the authentication itself
+        ticket = secrets.token_urlsafe(24)
+        setattr(person, REAUTH_ATTR, (ticket, auth_time + REAUTH_TTL))
+        request.session[SESSION_REAUTH_NONCE] = ticket
     now = datetime.datetime.now(tz=pytz.UTC)
     # the status of record, for every session of the account: a
     # Cooperator who is no longer one becomes a reader here, and the
     # other way round
-    participant = may_contribute(conf, merged)
+    setattr(person, ADMITTED_ATTR, True)
     setattr(person, PARTICIPANT_ATTR, participant)
     setattr(person, CHECKED_ATTR, now)
     person.last_connection = now
     if not participant:
         _flash(request, _reader_notice(request, conf), 'warning')
+    else:
+        # an elector more: the files that had nobody to decide them
+        from novaideo.moderation_hold import release
+        release(request)
     came_from = safe_came_from(
         request, request.session.pop(SESSION_CAME_FROM, None))
     headers = remember(request, get_oid(person))
@@ -754,6 +810,70 @@ def proof_expired(person, registry, factor=1):
     return age is None or age > factor * delay
 
 
+def access_revoked(person):
+    """Did Keycloak say this SSO account is outside the door?
+
+    Recorded on the account, so it closes every session and every
+    token at the next request — whatever ``recheck_after`` says.
+    """
+    return is_sso_account(person) \
+        and getattr(person, ADMITTED_ATTR, None) is False \
+        and not has_role(user=person, role=('SiteAdmin',))
+
+
+def holds_participation(person, registry=None, admins=True):
+    """Does this account hold the right to contribute, proof freshness
+    aside?
+
+    A Cooperator who has not signed in today still holds the right
+    (signing in renews the proof), a reader does not. True for whoever
+    is not a Person. ``admins=False`` leaves out the exemption of the
+    site administrators: the status itself is asked for.
+    """
+    if person is None or not IPerson.providedBy(person):
+        return True
+    if registry is None:
+        registry = get_current_registry()
+    if not is_configured(registry):
+        return True
+    conf = get_settings(registry)
+    if not participation_gate(conf)[1]:
+        return True
+    if admins and has_role(user=person, role=('SiteAdmin',)):
+        return True
+    if not is_sso_account(person):
+        return _bool(conf.get('local_participation'), False)
+    return getattr(person, PARTICIPANT_ATTR, None) is True \
+        and getattr(person, ADMITTED_ATTR, None) is not False
+
+
+def may_be_drawn(person, registry=None):
+    """May this account be drawn as an elector?
+
+    Only the Cooperators decide. A site administrator keeps every
+    power of administration without the status, but sits in a ballot
+    only as a Cooperator, like anyone.
+    """
+    return holds_participation(person, registry, admins=False)
+
+
+def may_vote(person, registry=None):
+    """May this account cast a vote? The same rule as the draw: a
+    seat in a ballot is the Cooperators', whatever the ballot (drawn
+    electors, members of a working group) and whatever else the
+    account may do on the site."""
+    return may_be_drawn(person, registry)
+
+
+def eligible_electors(electors, registry=None):
+    """Those of these electors who may sit in a ballot. An anonymous
+    member sits under a mask: it is the member behind it who is
+    asked for the status."""
+    return [elector for elector in electors
+            if may_be_drawn(getattr(elector, 'member', None) or elector,
+                            registry)]
+
+
 def is_reader(person, registry=None):
     """Is this account limited to reading?
 
@@ -766,17 +886,14 @@ def is_reader(person, registry=None):
         return False
     if registry is None:
         registry = get_current_registry()
-    if not is_configured(registry):
-        return False
-    conf = get_settings(registry)
-    if not participation_gate(conf)[1]:
-        return False
-    if has_role(user=person, role=('SiteAdmin',)):
-        return False
-    if not is_sso_account(person):
-        return not _bool(conf.get('local_participation'), False)
-    if getattr(person, PARTICIPANT_ATTR, None) is not True:
+    if not holds_participation(person, registry):
         return True
+    if not is_sso_account(person) or \
+       has_role(user=person, role=('SiteAdmin',)):
+        return False
+    if not is_configured(registry) or \
+       not participation_gate(get_settings(registry))[1]:
+        return False
     # the right is only as good as its last proof
     return proof_expired(person, registry)
 
@@ -784,15 +901,56 @@ def is_reader(person, registry=None):
 def api_access_allowed(person, registry):
     """May this account still be served through its API token?
 
-    A token is never re-proved by a browser round trip: once the last
-    proof of an SSO account is twice too old the token stops working,
-    as a browser session does, until the member signs in again.
+    A token is never re-proved by a browser round trip: it stops
+    working as soon as Keycloak said the account left, and once the
+    last proof of an SSO account is twice too old, as a browser
+    session does, until the member signs in again.
     """
     if not is_configured(registry) or not is_sso_account(person):
         return True
     if has_role(user=person, role=('SiteAdmin',)):
         return True
+    if access_revoked(person):
+        return False
     return not proof_expired(person, registry, factor=2)
+
+
+def reauthenticated(request, person):
+    """Has the holder of this SSO account just proved the identity
+    again (``/oidcsso/login?reauth=1``), in THIS browser session, and
+    is that proof still to be spent? Stands in for the password a
+    bound account does not know."""
+    record = getattr(person, REAUTH_ATTR, None)
+    held = request.session.get(SESSION_REAUTH_NONCE)
+    if not record or not held or not is_sso_account(person):
+        return False
+    ticket, deadline = record
+    return time.time() <= deadline and secrets.compare_digest(
+        str(held), str(ticket))
+
+
+def consume_reauthentication(request, person):
+    """Spend the proof — a write on the Person, to be made in the
+    transaction of the step it vouches for."""
+    request.session.pop(SESSION_REAUTH_NONCE, None)
+    if getattr(person, REAUTH_ATTR, None) is not None:
+        setattr(person, REAUTH_ATTR, None)
+
+
+def confirms_through_sso(request, person):
+    """Is this an account its holder can confirm at the provider?
+    Every bound account, whether or not it may also use a password."""
+    return is_configured(request.registry) and is_sso_account(person)
+
+
+def reauth_url(request, came_from):
+    query = {'reauth': '1', 'came_from': came_from}
+    try:
+        return request.route_url('oidc_sso_login', _query=query)
+    except Exception:
+        from urllib.parse import urlencode
+        return request.application_url.rstrip('/') \
+            + '/oidcsso/login?' + urlencode(query)
 
 
 def recheck_session(event):
@@ -808,9 +966,6 @@ def recheck_session(event):
     twice the delay, then refused.
     """
     request = event.request
-    delay = recheck_delay(request.registry)
-    if not delay:
-        return
     route = getattr(request, 'matched_route', None)
     if route is not None and route.name in (
             'oidc_sso_login', 'oidc_sso_callback'):
@@ -820,9 +975,14 @@ def recheck_session(event):
         return
     if has_role(user=person, role=('SiteAdmin',)):
         return
+    # Keycloak said the account left: no delay applies, every session
+    # is closed at its next request
+    revoked = access_revoked(person)
+    delay = recheck_delay(request.registry)
     age = proof_age(person)
-    if age is not None and age <= delay:
-        return
+    if not revoked:
+        if not delay or (age is not None and age <= delay):
+            return
     redirectable = request.method == 'GET' and not request.is_xhr
     if redirectable:
         try:
@@ -832,7 +992,7 @@ def recheck_session(event):
             location = request.application_url.rstrip('/') \
                 + '/oidcsso/login'
         raise HTTPFound(location=location, headers=forget(request))
-    if age is None or age > 2 * delay:
+    if revoked or age is None or age > 2 * delay:
         raise HTTPForbidden(headers=forget(request))
 
 
