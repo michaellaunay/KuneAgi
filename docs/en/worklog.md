@@ -743,3 +743,11 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   when it creates a process, no savepoint survives it. The
   `reported` mark is put once. Suite 192/192 (141 + 51); end-to-end
   61/61.
+- **Seventh counter-audit of the connector: votes and retries
+  (2026-12-06).** Five findings confirmed. Publishing one's proposal
+  no longer writes votes for whoever may not vote; a file enters the
+  queue before its ballot starts and leaves it only afterwards; a
+  discarded ballot takes back only the roles it granted and leaves
+  neither box nor sub-process; voting takes a proof that is not too
+  old, administrators included. Suite 199/199 (148 + 51);
+  end-to-end 61/61.

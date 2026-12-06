@@ -302,8 +302,15 @@ spontanément par un navigateur : l'autoriser ne prête pas la session
 Les électeurs tirés au sort (modération des idées, des propositions,
 des signalements, des inscriptions) le sont parmi les comptes qui
 **détiennent le droit de contribuer**. Un Coopérateur dont la preuve
-a expiré reste éligible — voter la renouvelle — ; un lecteur ne l'est
-pas.
+a expiré reste éligible au tirage ; un lecteur ne l'est pas.
+
+**Être tiré au sort n'est pas voter.** Déposer un bulletin demande
+en plus une preuve à jour (`oidc_sso.recheck_after`). Une session
+ordinaire est renvoyée d'elle-même vers Keycloak quand sa preuve
+expire ; celle d'un administrateur du site ne l'est pas, pour qu'il
+ne soit jamais enfermé dehors. Un administrateur Coopérateur dont la
+preuve a expiré ne voit donc plus l'action de vote : il se reconnecte
+par le bouton SSO pour la retrouver.
 
 La règle vaut pour **tous les scrutins**, pas seulement ceux à
 tirage au sort : le collège d'un groupe de travail (admission,
@@ -311,7 +318,10 @@ exclusion, publication, amendements) ne retient que ses membres
 Coopérateurs, et le vote lui-même est refusé à qui ne l'est pas ou
 plus, administrateur du site compris. Une demande d'admission à un
 groupe dont aucun membre ne peut voter est acceptée, comme pour un
-groupe vide.
+groupe vide. L'auteur qui publie sa proposition garde ce droit sans
+être Coopérateur (un administrateur du site, par exemple), mais ses
+deux votes initiaux — durée du cycle, publication — ne sont inscrits
+dans les urnes que s'il peut voter.
 
 **Sans électeur, pas de décision.** À la mise en service, ce vivier
 peut être vide ou presque : tant que peu de Coopérateurs ont lié
@@ -339,6 +349,13 @@ d'ouverture du scrutin. Un nouveau signalement sur un contenu déjà
 en attente retente aussi le tirage. Chaque mise en attente est
 consignée dans le journal de l'application (`moderation: no elector
 available…`).
+
+Un dossier est inscrit dans la file **avant** le démarrage de son
+scrutin et n'en sort qu'une fois le scrutin démarré. Si le démarrage
+échoue — même avec des électeurs disponibles —, ce qui avait été
+créé est défait (urne, processus, rôle des électeurs désignés pour
+ce scrutin seulement) et le dossier attend la connexion suivante
+(`moderation: the ballot … could not start`).
 
 Entre-temps, les recours existants restent ouverts : un modérateur
 peut archiver une idée soumise, un administrateur du site supprimer

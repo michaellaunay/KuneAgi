@@ -61,7 +61,7 @@ from novaideo.content.question import Answer
 from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot, remove_ballot_processes, get_ballot_alert_data)
-from novaideo.moderation_hold import hold
+from novaideo.moderation_hold import start_or_hold
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 
@@ -562,8 +562,7 @@ class SubmitIdea(InfiniteCardinality):
             user.add_submission(context)
 
         root = getSite()
-        if not start_idea_moderation(context, request, root) and \
-           not hold(context, 'idea', root):
+        if not start_or_hold(context, 'idea', request, root):
             publish_idea_moderation(context, request, root)
 
         return {}

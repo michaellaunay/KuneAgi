@@ -60,12 +60,19 @@
 - A ballot that fails to start is undone and reported
   (``BallotNotStarted``) instead of being left half started; a held
   file then stays held. A content is marked ``reported`` once.
+- A moderated file enters the waiting queue before its ballot starts
+  and leaves it once started, so a failure at the first start no
+  longer strands it. A discarded ballot takes back only the roles it
+  granted and leaves no ballot box behind.
+- Publishing one's own proposal writes the author's two first votes
+  only if the author may vote. Casting a vote takes a proof that is
+  not older than ``recheck_after``, site administrators included.
 - Creating a proposal, an amendment or a correction no longer dies
   on ``HTMLParser.unescape`` (gone since Python 3.9) inside
   ``html_diff_wrapper``.
 - French strings for the SSO button and the new messages.
   ``docs/{en,fr}/sso-keycloak.md`` rewritten (Keycloak, KuneAgi and
-  AlirPunkto sides). Suite 192/192 (141+51).
+  AlirPunkto sides). Suite 199/199 (148+51).
 ### pyproject, uv.lock and library upgrade - 2026-12-05
 - Packaging moves to a PEP 621 ``pyproject.toml``; ``uv.lock`` is the
   only source of pins and now locks the git commits of the trio and

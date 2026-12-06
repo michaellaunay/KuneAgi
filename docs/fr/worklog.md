@@ -798,3 +798,11 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   valide la transaction à la création d'un processus, aucun point de
   sauvegarde n'y survit. La marque `reported` n'est posée qu'une
   fois. Suite 192/192 (141 + 51) ; bout en bout 61/61.
+- **Septième contre-audit du connecteur : votes et reprises
+  (06/12/2026).** Cinq constats confirmés. Publier sa proposition
+  n'inscrit plus de bulletins pour qui ne peut pas voter ; un
+  dossier entre dans la file avant le démarrage de son scrutin et
+  n'en sort qu'après ; un scrutin annulé ne reprend que les rôles
+  qu'il a accordés et ne laisse ni urne ni sous-processus ; voter
+  demande une preuve à jour, administrateurs compris. Suite 199/199
+  (148 + 51) ; bout en bout 61/61.

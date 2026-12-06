@@ -1247,6 +1247,196 @@ class TestOidcSso(FunctionalTests):
         self.assertIn('published', idea.state)
         self.assertEqual(moderation_hold.held(self.root), [])
 
+    def _publish_own_proposal(self, title):
+        from novaideo.content.proposal import Proposal
+        self.request.invalidate_cache = True
+        actions = getAllBusinessAction(
+            self.root, self.request, process_id='proposalmanagement',
+            node_id='creat')
+        actions[0].execute(self.root, self.request, {
+            '_object_data': Proposal(
+                title=title, text='<p>text</p>', keywords=['k1']),
+            'related_ideas': []})
+        proposal = self.root.proposals[-1]
+        publish = getAllBusinessAction(
+            proposal, self.request, process_id='proposalmanagement',
+            node_id='publish')
+        self.assertTrue(publish, 'the author cannot publish')
+        publish[0].execute(proposal, self.request, {
+            'vote': False, 'elected': 'One week'})
+        return proposal
+
+    def test_publishing_is_not_voting(self):
+        self._configure(**self.LEVELS)
+        self.request.moderate_proposals = False
+        # an administrator without the status publishes their
+        # proposal, and their two first votes stay out of the ballots
+        _, boss = self._sign_in('pub-boss@example.com', self.ORDINARY)
+        grant_roles(boss, roles=('SiteAdmin',))
+        proposal = self._publish_own_proposal('No seat')
+        self.assertIn('published', proposal.state)
+        group = proposal.working_group
+        for ballot in (group.vp_ballot, group.duration_configuration_ballot):
+            self.assertEqual(list(ballot.report.voters), [])
+            self.assertEqual(list(ballot.ballot_box.votes), [])
+        # a Cooperator's are written, as they always were
+        _, chief = self._sign_in('pub-chief@example.com', self.COOPERATOR)
+        grant_roles(chief, roles=('SiteAdmin',))
+        proposal = self._publish_own_proposal('A seat')
+        group = proposal.working_group
+        for ballot in (group.vp_ballot, group.duration_configuration_ballot):
+            self.assertEqual(list(ballot.report.voters), [chief])
+            self.assertEqual(len(ballot.ballot_box.votes), 1)
+
+    def test_votes_given_at_the_submission_follow_the_right_of_then(self):
+        from novaideo.content.processes.proposal_management.behaviors \
+            import author_may_vote, VOTE_RIGHT_KEY
+        self._configure(**self.LEVELS)
+        _, coop = self._sign_in('then-c@example.com', self.COOPERATOR)
+        _, boss = self._sign_in('then-b@example.com', self.ORDINARY)
+        grant_roles(boss, roles=('SiteAdmin',))
+        self.assertTrue(author_may_vote(coop, {VOTE_RIGHT_KEY: True}))
+        self.assertFalse(author_may_vote(coop, {VOTE_RIGHT_KEY: False}))
+        self.assertFalse(author_may_vote(boss, {VOTE_RIGHT_KEY: True}))
+        # the status was lost during the moderation
+        self._sign_in('then-c@example.com', self.ORDINARY)
+        self.assertFalse(author_may_vote(coop, {VOTE_RIGHT_KEY: True}))
+
+    def test_an_old_proof_is_drawn_but_does_not_vote(self):
+        self._configure(recheck_after='3600', **self.LEVELS)
+        _, chief = self._sign_in('old-chief@example.com', self.COOPERATOR)
+        grant_roles(chief, roles=('SiteAdmin',))
+        self.assertTrue(oidc_sso.may_vote(chief))
+        # the session of an administrator is never sent back to
+        # Keycloak: the proof ages, and with it the right to vote
+        chief.oidc_sso_checked_at -= datetime.timedelta(seconds=4000)
+        self.assertIsNone(oidc_sso.recheck_session(self._event(chief)))
+        self.assertTrue(oidc_sso.may_be_drawn(chief))
+        self.assertFalse(oidc_sso.may_vote(chief))
+        mask = chief.get_mask(self.root)
+        self.assertFalse(oidc_sso.may_vote(mask))
+        # signing in again renews it
+        self._sign_in('old-chief@example.com', self.COOPERATOR)
+        self.assertTrue(oidc_sso.may_vote(chief))
+        # a local account has no proof to renew
+        self.request.registry.settings[
+            'oidc_sso.local_participation'] = 'true'
+        local = self._make_member('old-local@example.com')
+        self.assertTrue(oidc_sso.may_vote(local))
+
+    def _moderated(self):
+        self._configure(**self.LEVELS)
+        self.request.moderate_ideas = True
+        self.root.content_to_moderate = ['idea', 'proposal']
+
+    def test_a_failure_at_the_first_start_keeps_the_file_queued(self):
+        from substanced.util import get_oid
+        from dace.processinstance.process import Process
+        from novaideo import moderation_hold
+        self._moderated()
+        _, elector = self._sign_in('first-c@example.com', self.COOPERATOR)
+        self._sign_in('first-a@example.com', self.COOPERATOR)
+        # an elector is there, and the engine fails on the submission
+        original = Process.execute_action
+
+        def failing(process, context, request, name, appstruct, **kw):
+            if name == 'start_ballot':
+                return False
+            return original(process, context, request, name,
+                            appstruct, **kw)
+
+        Process.execute_action = failing
+        try:
+            idea = self._submit_idea('First start down')
+        finally:
+            Process.execute_action = original
+        self.assertEqual(list(idea.state), ['submitted'])
+        self.assertFalse(idea.ballot_processes)
+        self.assertEqual(moderation_hold.held(self.root),
+                         [('idea', get_oid(idea))])
+        # the next Cooperator who signs in starts the ballot
+        self._sign_in('first-c@example.com', self.COOPERATOR)
+        self.assertEqual(moderation_hold.held(self.root), [])
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertEqual(len(idea.ballots), 1)
+
+    def test_a_started_ballot_leaves_the_queue(self):
+        from novaideo import moderation_hold
+        self._moderated()
+        self._sign_in('queue-c@example.com', self.COOPERATOR)
+        self._sign_in('queue-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Started at once')
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertEqual(moderation_hold.held(self.root), [])
+
+    def test_a_discarded_ballot_keeps_the_roles_of_the_others(self):
+        from novaideo.content.processes.content_ballot_management import (
+            start_ballot, BallotNotStarted)
+        from dace.processinstance.process import Process
+        self._moderated()
+        _, old = self._sign_in('role-o@example.com', self.COOPERATOR)
+        _, author = self._sign_in('role-a@example.com', self.COOPERATOR)
+        # a first ballot is under way: its elector holds the role
+        idea = self._create_idea('Two ballots')
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertTrue(has_role(
+            user=old, role=('LocalModerator', idea),
+            ignore_superiors=True))
+        _, new = self._sign_in('role-n@example.com', self.COOPERATOR)
+        self.request.user = author
+        # a second ballot on the same content fails to start
+        original = Process.execute_action
+        Process.execute_action = lambda *args, **kw: False
+        try:
+            self.assertRaises(
+                BallotNotStarted, start_ballot, idea, author,
+                self.request, self.root, [old, new],
+                'contentreportdecision')
+        finally:
+            Process.execute_action = original
+        # the first ballot keeps its elector, the newcomer gets nothing
+        self.assertTrue(has_role(
+            user=old, role=('LocalModerator', idea),
+            ignore_superiors=True))
+        self.assertFalse(has_role(
+            user=new, role=('LocalModerator', idea),
+            ignore_superiors=True))
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertEqual(len(idea.ballots), 1)
+
+    def test_a_failure_after_the_ballot_box_leaves_no_box(self):
+        from dace.util import find_service
+        from novaideo import moderation_hold
+        from novaideo.content.ballot import Ballot
+        self._moderated()
+        self._sign_in('box-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Box then failure')
+        self.assertEqual(len(moderation_hold.held(self.root)), 1)
+        runtime = find_service('runtime')
+        before = len(runtime.processes)
+        original = Ballot.run_ballot
+
+        def failing(ballot, context=None):
+            original(ballot, context)
+            raise RuntimeError('after the box')
+
+        Ballot.run_ballot = failing
+        try:
+            response, _ = self._sign_in(
+                'box-c@example.com', self.COOPERATOR)
+        finally:
+            Ballot.run_ballot = original
+        self.assertEqual(response.location, 'http://example.com/after')
+        self.assertEqual(len(moderation_hold.held(self.root)), 1)
+        self.assertEqual(list(idea.ballots), [])
+        self.assertFalse(idea.ballot_processes)
+        self.assertEqual(len(runtime.processes), before)
+        # the next attempt gives the idea one box, not two
+        self._sign_in('box-c@example.com', self.COOPERATOR)
+        self.assertEqual(moderation_hold.held(self.root), [])
+        self.assertEqual(len(idea.ballots), 1)
+        self.assertEqual(len(idea.ballot_processes), 1)
+
     def test_an_empty_key_is_a_key(self):
         from pyramid.httpexceptions import HTTPUnauthorized
         from novaideo.graphql.views import graphqlview

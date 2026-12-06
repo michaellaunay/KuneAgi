@@ -66,7 +66,7 @@ from novaideo.role import get_authorized_roles
 from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot, remove_ballot_processes, get_ballot_alert_data)
-from novaideo.moderation_hold import hold
+from novaideo.moderation_hold import start_or_hold
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 from novaideo.adapters import EXTRACTION_ATTR
@@ -773,9 +773,8 @@ class Registration(InfiniteCardinality):
             # registration gets it when its ballot starts; the
             # historical no-electors fallback sends the confirmation
             # through accept()
-            if not start_registration_moderation(
-                    preregistration, request, root) and \
-               not hold(preregistration, 'registration', root):
+            if not start_or_hold(
+                    preregistration, 'registration', request, root):
                 preregistration.state = PersistentList(['accepted'])
                 preregistration.reindex()
                 accept()

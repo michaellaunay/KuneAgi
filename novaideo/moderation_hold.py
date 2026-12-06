@@ -87,11 +87,8 @@ def held(root):
     return list(getattr(root, HELD_ATTR, None) or ())
 
 
-def hold(context, kind, root, registry=None):
-    """Keep this file waiting for electors. False when the site does
-    not hold (no connector): the caller then decides by default."""
-    if not holds_decisions(registry):
-        return False
+def _enter(context, kind, root):
+    """Write this file in the queue; its entry."""
     files = getattr(root, HELD_ATTR, None)
     if files is None:
         files = PersistentList()
@@ -99,6 +96,56 @@ def hold(context, kind, root, registry=None):
     entry = (kind, get_oid(context))
     if entry not in files:
         files.append(entry)
+    return entry
+
+
+def hold(context, kind, root, registry=None):
+    """Keep this file waiting for electors. False when the site does
+    not hold (no connector): the caller then decides by default."""
+    if not holds_decisions(registry):
+        return False
+    entry = _enter(context, kind, root)
+    log.warning(
+        'moderation: no elector available, %s %s is held until '
+        'a Cooperator who can vote signs in', kind, entry[1])
+    return True
+
+
+def start_or_hold(context, kind, request, root, **kw):
+    """Start the ballot of this file, or keep the file waiting.
+
+    False when there is no elector AND the site does not hold (no
+    connector): the caller then decides by default, as it always did.
+
+    When the site holds, the file is written in the queue BEFORE the
+    start and leaves it only once the ballot is started. The engine
+    commits while it builds a ballot: a file queued afterwards would
+    be lost by a failure in between — submitted for ever, with no
+    ballot and nobody to come back to it.
+    """
+    starter = _starter(kind)
+    if not holds_decisions():
+        return starter(context, request, root, **kw)
+    entry = _enter(context, kind, root)
+    try:
+        started = starter(context, request, root, **kw)
+    except TransientError:
+        raise  # a write conflict: the whole request is retried
+    except Exception:
+        # Not let through: aborting here would keep what the engine
+        # already committed and lose the clean-up. A ballot that
+        # failed to start was undone by start_ballot, and the next
+        # Cooperator who signs in tries again; a failure after the
+        # start (a message that cannot be sent) leaves a ballot under
+        # way, and the entry is dropped at that sign-in.
+        log.exception('moderation: the ballot of the %s %s could not '
+                      'start, the file stays held', kind, entry[1])
+        return True
+    if started:
+        files = getattr(root, HELD_ATTR)
+        if entry in files:
+            files.remove(entry)
+    else:
         log.warning(
             'moderation: no elector available, %s %s is held until '
             'a Cooperator who can vote signs in', kind, entry[1])

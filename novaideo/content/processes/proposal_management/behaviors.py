@@ -76,8 +76,9 @@ from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot, remove_ballot_processes,
     get_ballot_alert_data)
-from novaideo.moderation_hold import hold
-from novaideo.oidc_sso import eligible_electors
+from novaideo.moderation_hold import start_or_hold
+from novaideo.oidc_sso import (
+    eligible_electors, may_be_drawn, may_vote)
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 from novaideo.content.processes.member_notation_management import (
@@ -260,7 +261,30 @@ def start_improvement_cycle(proposal):
     return proc
 
 
+#: in the appstruct kept with a proposal under moderation: could its
+#: author cast a vote when they submitted it?
+VOTE_RIGHT_KEY = '_author_may_vote'
+
+
+def author_may_vote(user, appstruct):
+    """May the first votes of the author be written in the ballots?
+
+    Publishing one's proposal is a right to contribute; the two votes
+    that come with it (duration of the cycle, publication) are seats
+    in ballots, and those are the Cooperators'. Published at once,
+    the author votes now. Published after a moderation, the votes
+    were given at the submission: the right is the one they had then,
+    as long as they still hold the status.
+    """
+    recorded = appstruct.get(VOTE_RIGHT_KEY)
+    if recorded is None:
+        return may_vote(user)
+    return bool(recorded) and may_be_drawn(user)
+
+
 def first_vote_registration(user, working_group, appstruct):
+    if not author_may_vote(user, appstruct):
+        return
     # duration vote
     ballot = working_group.duration_configuration_ballot
     report = ballot.report
@@ -721,10 +745,11 @@ class SubmitProposalModeration(InfiniteCardinality):
     def start(self, context, request, appstruct, **kw):
         context.state = PersistentList(['submitted'])
         context.submitted_appstruct = PersistentDict(appstruct)
+        context.submitted_appstruct[VOTE_RIGHT_KEY] = may_vote(
+            context.author)
         context.reindex()
         root = getSite()
-        if start_proposal_moderation(context, request, root) or \
-           hold(context, 'proposal', root):
+        if start_or_hold(context, 'proposal', request, root):
             request.registry.notify(ActivityExecuted(
                 self, [context], get_current()))
         else:

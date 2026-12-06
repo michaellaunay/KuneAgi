@@ -290,15 +290,27 @@ session to another site.
 
 Electors drawn at random (moderation of ideas, proposals, reports,
 registrations) are drawn among the accounts that **hold the right to
-contribute**. A Cooperator whose proof expired stays eligible —
-voting renews it —; a reader is not.
+contribute**. A Cooperator whose proof expired stays eligible for the
+draw; a reader is not.
+
+**Being drawn is not voting.** Casting a vote also takes a proof
+that is not too old (`oidc_sso.recheck_after`). An ordinary session
+is sent back to Keycloak by itself when its proof expires; a site
+administrator's is not, so that they are never locked out. An
+administrator who is a Cooperator and whose proof expired therefore
+no longer sees the vote action: they sign in again with the SSO
+button to get it back.
 
 The rule holds for **every ballot**, not only the drawn ones: the
 college of a working group (admission, exclusion, publication,
 amendments) keeps only its members who are Cooperators, and the vote
 itself is refused to whoever is not or no longer one, site
 administrators included. A request to join a group none of whose
-members can vote is accepted, as for an empty group.
+members can vote is accepted, as for an empty group. An author who
+publishes their proposal keeps that right without being a Cooperator
+(a site administrator, say), but their two first votes — duration of
+the cycle, publication — are written in the ballot boxes only if
+they may vote.
 
 **No elector, no decision.** At go-live that pool may be empty or
 nearly so: while few Cooperators have bound their account, the draw
@@ -324,6 +336,13 @@ up one by one, and their authors get the usual message announcing
 the ballot. A new report on a content already waiting retries the
 draw too. Each hold is written to the application log
 (`moderation: no elector available…`).
+
+A file is written in the queue **before** its ballot starts and
+leaves it only once the ballot is started. If the start fails — even
+with electors at hand — whatever was created is undone (ballot box,
+processes, the role of the electors named for this ballot only) and
+the file waits for the next sign-in (`moderation: the ballot … could
+not start`).
 
 Meanwhile the existing remedies stay open: a moderator can archive
 a submitted idea, a site administrator can remove a registration.

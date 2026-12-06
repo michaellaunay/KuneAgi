@@ -854,15 +854,35 @@ def may_be_drawn(person, registry=None):
     power of administration without the status, but sits in a ballot
     only as a Cooperator, like anyone.
     """
+    # an anonymous member sits under a mask: the member is asked
+    person = getattr(person, 'member', None) or person
     return holds_participation(person, registry, admins=False)
 
 
 def may_vote(person, registry=None):
-    """May this account cast a vote? The same rule as the draw: a
-    seat in a ballot is the Cooperators', whatever the ballot (drawn
-    electors, members of a working group) and whatever else the
-    account may do on the site."""
-    return may_be_drawn(person, registry)
+    """May this account cast a vote now?
+
+    The rule of the draw — a seat in a ballot is the Cooperators',
+    whatever the ballot (drawn electors, members of a working group)
+    and whatever else the account may do on the site — AND a proof
+    that is not too old. Being drawn survives an old proof (signing
+    in renews it); casting a vote does not. An ordinary session is
+    sent back to Keycloak when its proof expires, but a site
+    administrator's is not: without this, an administrator who lost
+    the status at Keycloak would vote until their next SSO sign-in.
+    """
+    if not may_be_drawn(person, registry):
+        return False
+    person = getattr(person, 'member', None) or person
+    if person is None or not IPerson.providedBy(person) or \
+       not is_sso_account(person):
+        return True
+    if registry is None:
+        registry = get_current_registry()
+    if not is_configured(registry) or \
+       not participation_gate(get_settings(registry))[1]:
+        return True
+    return not proof_expired(person, registry)
 
 
 def eligible_electors(electors, registry=None):
@@ -870,8 +890,7 @@ def eligible_electors(electors, registry=None):
     member sits under a mask: it is the member behind it who is
     asked for the status."""
     return [elector for elector in electors
-            if may_be_drawn(getattr(elector, 'member', None) or elector,
-                            registry)]
+            if may_be_drawn(elector, registry)]
 
 
 def is_reader(person, registry=None):
