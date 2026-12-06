@@ -661,3 +661,36 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   the guides said the tagging script "never prints a URL", while
   git's own errors may print one, credentials masked. Wording fixed;
   no code change.
+
+- **Keycloak connector for the Cooperators (2026-12-05).** From a
+  reading of AlirPunkto (dynamic groups, Keycloak's LDAP federation,
+  the application catalogue where KuneAgi awaits its SSO URL), the
+  OIDC plugin becomes the Cooperators' connector: gate on the group
+  claim `cooperatorsGroup`, identity bound to the OpenID Connect
+  subject, password form closed to bound accounts, open sessions
+  re-proved after a delay, PKCE and a redirect kept on the site.
+  Losing the status closes the door without deactivating the account
+  (KuneAgi's deactivation removes the member from working groups: too
+  destructive to be automatic). Closes S6 and S7 of the audit. Suite
+  157/157; end-to-end run with a fake Keycloak on a copy of the
+  delivered database, 18/18. Still to confirm on the real realm:
+  group mapper and *Trust Email*.
+
+- **Counter-audit of the connector: reading is not contributing
+  (2026-12-06).** Five findings, all confirmed. The connector took
+  one binary decision: the ordinary member was refused, and admitting
+  them gave the right to write. Two levels now — `required_values`
+  (door, reading) and `participant_values` (contributing) — and a
+  **reader** account whose refusal to write sits where every action
+  is validated (`novaideo/participation.py`, refusing by default),
+  hence for GraphQL and API tokens too. One rule for every account:
+  no fresh Keycloak proof, no writing; historical local accounts
+  therefore become readers until their first SSO login (transition
+  switch `local_participation`). The observed status holds at once
+  for every session; adopting an account requires a unique,
+  case-insensitive match of the e-mail field; the guide prescribes
+  `audience = all` on the AlirPunkto side. Suite 169/169 (119 + 50);
+  mutation check; end-to-end 34/34 on a copy of the delivered
+  database, including the ordinary → Cooperator → ordinary path
+  through the web, GraphQL and a token. Not verified: real realm,
+  legacy stack, 3.13/3.14.

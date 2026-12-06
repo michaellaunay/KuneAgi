@@ -58,6 +58,32 @@ sms.service = novaideo.utilities.dummy_sms.DummySMSService
 # sms.service = pyramid_sms.ovh.OvhService
 # ovh.application_key = ...
 
+# --- KEYCLOAK SSO (inert until issuer, client_id and client_secret
+# are set; docs/en/sso-keycloak.md). Goes in BOTH ini files. ---------
+# oidc_sso.issuer = https://keycloak.example.org/realms/myrealm
+# oidc_sso.client_id = kuneagi
+# oidc_sso.client_secret = ...
+# Two levels, both read from the same claim. With AlirPunkto:
+#  - required_values: who may sign in and READ — every active member.
+#    Unset, every account of the realm signs in;
+#  - participant_values: who may CONTRIBUTE — the Cooperators in good
+#    standing. The other accounts read and write nothing. Unset,
+#    everyone who signs in contributes.
+# oidc_sso.required_claim = groups
+# oidc_sso.required_values = communityMembersGroup
+# oidc_sso.participant_values = cooperatorsGroup
+# Once participant_values is set, a local account never bound to the
+# SSO reads only, like any account without the proof. true lifts that
+# during a transition (historical accounts keep contributing):
+# oidc_sso.local_participation = false
+# Shown to whoever is refused or reads only (where to become a member
+# or a Cooperator):
+# oidc_sso.denied_url = https://members.example.org/
+# oidc_sso.button_title = Cosmopolitical
+# A proof is good for this many seconds: past it the right to
+# contribute lapses and page loads go back through Keycloak:
+# oidc_sso.recheck_after = 86400
+
 [server:main]
 use = egg:waitress#main
 listen = 127.0.0.1:6543

@@ -16,12 +16,20 @@ from substanced.util import get_oid
 from substanced.event import LoggedIn
 
 from novaideo.content.interface import IPerson
+from novaideo.oidc_sso import api_access_allowed, local_login_allowed
 from .schema import schema, get_user_by_token
 
 
 def auth_user(token, request):
     current_user = None
     user = get_user_by_token(token)
+    if user is not None and \
+       not api_access_allowed(user, request.registry):
+        # an SSO account whose last proof is too old: the token is
+        # refused until the member signs in again (what the account
+        # may DO is decided at action validation, as on the web)
+        return None
+
     if (has_role(user=user, role=('SiteAdmin', )) or
             'active' in getattr(user, 'state', [])):
         current_user = user
@@ -85,7 +93,10 @@ def login(context, request):
             identifier_index.any([login])
         users = list(query.execute().all())
         user = users[0] if users else None
-        valid_check = user and user.check_password(password)
+        # an account bound to the SSO has no password door, here as
+        # on the login form
+        valid_check = user and user.check_password(password) and \
+            local_login_allowed(request, user)
         if valid_check and \
            (has_role(user=user, role=('SiteAdmin', )) or \
            'active' in getattr(user, 'state', [])):

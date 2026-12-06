@@ -30,7 +30,10 @@ from novaideo.content.processes.user_management.behaviors import LogIn
 from novaideo.content.novaideo_application import NovaIdeoApplication
 from novaideo.utilities.util import generate_navbars
 from novaideo.connectors.core import CONNECTOR_PROCESSES
-from novaideo.oidc_sso import login_button as oidc_sso_login_button
+from novaideo.oidc_sso import (
+    local_login_allowed,
+    login_button as oidc_sso_login_button,
+    safe_came_from)
 
 
 @view_config(
@@ -68,7 +71,11 @@ class LoginView(BasicView):
             # never use the login form itself as came_from
             referrer = request.resource_url(request.virtual_root)
 
-        came_from = request.session.setdefault('novaideo.came_from', referrer)
+        # never leave the site after login (open redirect, audit S7)
+        referrer = safe_came_from(request, referrer)
+        came_from = safe_came_from(
+            request,
+            request.session.setdefault('novaideo.came_from', referrer))
         login = ''
         password = ''
         message = None
@@ -92,7 +99,18 @@ class LoginView(BasicView):
                 users = list(query.execute().all())
                 user = users[0] if users else None
                 valid_check = user and user.check_password(password)
-                if valid_check and \
+                sso_only = valid_check and \
+                    not local_login_allowed(request, user)
+                if sso_only:
+                    # bound to the SSO: the password form would walk
+                    # around its access gate
+                    error = ViewError()
+                    error.principalmessage = _(
+                        "This account signs in through the single "
+                        "sign-on button below.")
+                    message = error.render_message(request)
+                    messages.update({error.type: [message]})
+                elif valid_check and \
                    (has_role(user=user, role=('SiteAdmin', )) or
                         'active' in getattr(user, 'state', [])):
                     request.session.pop('novaideo.came_from', None)

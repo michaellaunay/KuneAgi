@@ -22,7 +22,7 @@ repositories of the Nova-Ideo modernisation effort):
 | December 2026 audit / Audit de décembre 2026 | [`en/audit-2026-12.md`](en/audit-2026-12.md) | [`fr/audit-2026-12.md`](fr/audit-2026-12.md) |
 | Presentation / Présentation (2021) | [`en/presentation.md`](en/presentation.md) | [`fr/presentation.md`](fr/presentation.md) |
 | Deployment / Déploiement | [`en/deployment.md`](en/deployment.md) | [`fr/deployment.md`](fr/deployment.md) |
-| Keycloak SSO / SSO Keycloak | [`en/sso-keycloak.md`](en/sso-keycloak.md) | [`fr/sso-keycloak.md`](fr/sso-keycloak.md) |
+| Keycloak connector (Cooperators) / Connecteur Keycloak (Coopérateurs) | [`en/sso-keycloak.md`](en/sso-keycloak.md) | [`fr/sso-keycloak.md`](fr/sso-keycloak.md) |
 | Worklog / Fil de l'eau | [`en/worklog.md`](en/worklog.md) | [`fr/worklog.md`](fr/worklog.md) |
 | Phase 3 porting plan / Plan de portage | [`en/phase3-porting-plan.md`](en/phase3-porting-plan.md) | [`fr/phase3-porting-plan.md`](fr/phase3-porting-plan.md) |
 | Modern harness / Harnais moderne | [`en/modern-harness.md`](en/modern-harness.md) | [`fr/modern-harness.md`](fr/modern-harness.md) |

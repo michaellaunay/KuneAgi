@@ -711,3 +711,38 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   jamais d'URL », alors que les erreurs de git peuvent en afficher
   une, identifiants masqués. Formulation corrigée ; aucun changement
   de code.
+
+- **Connecteur Keycloak pour les Coopérateurs (05/12/2026).** À partir
+  de la lecture d'AlirPunkto (groupes dynamiques, fédération LDAP de
+  Keycloak, catalogue d'applications où KuneAgi attend son URL SSO),
+  le greffon OIDC devient le connecteur des Coopérateurs : porte sur
+  la revendication de groupe `cooperatorsGroup`, identité liée au
+  sujet OpenID Connect, formulaire à mot de passe fermé aux comptes
+  liés, sessions ouvertes re-prouvées après un délai, PKCE et
+  redirection bornée au site. La perte du statut ferme la porte sans
+  désactiver le compte (la désactivation KuneAgi exclut des groupes
+  de travail : trop destructrice pour être automatique). Ferme S6 et
+  S7 de l'audit. Suite 157/157 ; essai de bout en bout avec un faux
+  Keycloak sur copie de la base livrée, 18/18. Reste à confirmer sur
+  le vrai realm : mapper de groupes et *Trust Email*.
+
+- **Contre-audit du connecteur : lire n'est pas contribuer
+  (06/12/2026).** Cinq constats, tous confirmés. Le connecteur prenait
+  une décision binaire : le membre ordinaire était refusé, et
+  l'admettre lui donnait le droit d'écrire. Deux niveaux désormais —
+  `required_values` (porte, lecture) et `participant_values`
+  (contribution) — et un compte **lecteur** dont le refus d'écrire
+  est posé à la validation de chaque action
+  (`novaideo/participation.py`, refus par défaut), donc aussi pour
+  GraphQL et les jetons d'API. Une seule règle pour tous les
+  comptes : sans preuve Keycloak fraîche, pas d'écriture ; les
+  comptes locaux historiques deviennent donc lecteurs jusqu'à leur
+  première connexion SSO (interrupteur de transition
+  `local_participation`). Le statut constaté vaut à l'instant pour
+  toutes les sessions ; la reprise d'un compte exige une
+  correspondance unique du champ courriel, casse ignorée ; le guide
+  prescrit `audience = all` côté AlirPunkto. Suite 169/169
+  (119 + 50) ; contrôle par mutation ; bout en bout 34/34 sur copie
+  de la base livrée, dont le parcours ordinaire → Coopérateur →
+  ordinaire par le web, GraphQL et jeton. Non vérifié : vrai realm,
+  pile legacy, 3.13/3.14.

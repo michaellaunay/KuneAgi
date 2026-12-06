@@ -12759,6 +12759,22 @@ msgstr "Examiné(e) le"
 msgid "Published on"
 msgstr "Publié(e) le"
 
+#: novaideo/oidc_sso.py
+msgid "This site is reserved for the members of the cooperative. Your account is not, or no longer, among them."
+msgstr "Ce site est réservé aux membres de la coopérative. Votre compte n'en fait pas, ou plus, partie."
+
+#: novaideo/oidc_sso.py
+msgid "You are signed in as a reader: contributing here is reserved for the Cooperators of the cooperative."
+msgstr "Vous êtes connecté en lecture seule : la contribution est ici réservée aux Coopérateurs de la coopérative."
+
+#: novaideo/views/user_management/login.py
+msgid "This account signs in through the single sign-on button below."
+msgstr "Ce compte se connecte par le bouton d'authentification unique ci-dessous."
+
+#: novaideo/views/user_management/templates/login.pt
+msgid "Log in with"
+msgstr "Se connecter avec"
+
 #~ msgid ""
 #~ "The ${novaideo_title} platform has just sent you an e-mail to continue "
 #~ "your registration procedure. We invite you to check the spam inbox of the "

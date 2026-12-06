@@ -1,6 +1,37 @@
 # Changelog
 
 ## Unreleased
+### Keycloak connector for the Cooperators - 2026-12-05
+- ``novaideo.oidc_sso`` gains two levels, read from one claim
+  (``oidc_sso.required_claim``): ``oidc_sso.required_values`` says
+  who may sign in and read - with AlirPunkto,
+  ``communityMembersGroup`` - and ``oidc_sso.participant_values`` who
+  may contribute - ``cooperatorsGroup``, the Cooperators in good
+  standing. Both are evaluated at every login and recorded on the
+  account, so a change of status applies at once to all its
+  sessions; a proof is good for ``oidc_sso.recheck_after`` seconds
+  (one day by default).
+- New ``novaideo.participation``: a signed-in account without the
+  right to contribute is a reader. The refusal is enforced where
+  every action is validated (web, AJAX, GraphQL, API token), refusing
+  by default; readers keep consultation, search, contact, their
+  session and the newsletter. Roles are left untouched.
+- Behaviour change once ``participant_values`` is set: a local
+  account never bound to the SSO is a reader too, until its holder
+  signs in through Keycloak as a Cooperator.
+  ``oidc_sso.local_participation = true`` lifts that for a
+  transition. Site administrators are exempt.
+- The identity of record is the OpenID Connect subject, stored on the
+  Person: a change of address is followed instead of creating a
+  duplicate, and a pre-existing account is only adopted on a verified
+  address (audit S6), on a unique, case-insensitive match of the
+  e-mail field. Accounts bound to the SSO no longer use a password,
+  on the form or on ``@@json_login``, site administrators excepted.
+- PKCE (S256), ten-minute round trip, and a post-login redirect that
+  never leaves the site, on the SSO and on the login form (audit S7).
+- French strings for the SSO button and the three new messages.
+  ``docs/{en,fr}/sso-keycloak.md`` rewritten (Keycloak, KuneAgi and
+  AlirPunkto sides). Suite 169/169 (119+50).
 ### pyproject, uv.lock and library upgrade - 2026-12-05
 - Packaging moves to a PEP 621 ``pyproject.toml``; ``uv.lock`` is the
   only source of pins and now locks the git commits of the trio and
