@@ -21,13 +21,20 @@ from novaideo.content.processes.ballot_processes import VoteBase
 class Vote(VoteBase):
 
     def start(self, context, request, appstruct, **kw):
-        vote_result = {}
-        for candidate in appstruct['candidates']:
-            vote_result[get_oid(candidate[OBJECT_DATA])] = candidate['judgment']
-
         user = get_current()
         ballot = self.process.ballot
         report = ballot.report
+        # a judgment of this ballot on a candidate of this ballot:
+        # anything else is not a vote, whatever view sent it
+        candidates = set(get_oid(subject) for subject in report.subjects)
+        judgments = report.ballottype.judgments
+        vote_result = {}
+        for candidate in appstruct['candidates']:
+            oid = get_oid(candidate.get(OBJECT_DATA, None), None)
+            judgment = candidate['judgment']
+            if oid in candidates and judgment in judgments:
+                vote_result[oid] = judgment
+
         votefactory = report.ballottype.vote_factory
         vote_instance = votefactory(vote_result)
         ballot.ballot_box.addtoproperty('votes', vote_instance)

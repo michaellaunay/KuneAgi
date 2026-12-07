@@ -38,7 +38,7 @@ from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot,
     get_ballot_alert_data)
-from novaideo.moderation_hold import start_or_hold
+from novaideo.moderation_hold import has_ballot, start_or_hold
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 
@@ -185,10 +185,9 @@ class Report(InfiniteCardinality):
             user.add_report(context)
 
         root = getSite()
-        # get random moderators
-        ballots = [b for b in getattr(context, 'ballot_processes', [])
-                   if b.id == 'contentreportdecision']
-        if not ballots:
+        # get random moderators, unless the ballot is under way (an
+        # empty shell left by an interrupted start is not a ballot)
+        if not has_ballot(context, 'report'):
             if not start_or_hold(
                     context, 'report', request, root, initiator=user):
                 ignore(context, request, root)

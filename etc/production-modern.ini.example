@@ -24,6 +24,13 @@ novaideo.secret = CHANGE-ME
 # never travel in clear (false, or no line at all, only for an
 # instance reached over plain http).
 novaideo.secure_cookies = true
+# The session cookie is written as JSON instead of a pickle: reading
+# a pickle runs it, so whoever learned novaideo.secret would run code
+# here. And an authentication cookie left unused for a day (seconds)
+# names nobody; it had no lifetime. Changing either ends the sessions
+# under way: choose them when the site opens, or with new secrets.
+novaideo.session_serializer = json
+novaideo.auth_timeout = 86400
 
 substanced.uploads_tempdir = %(here)s/../var/tmp_uploads
 mail.default_sender = kuneagi@example.org

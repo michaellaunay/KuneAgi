@@ -1,0 +1,35 @@
+<div class="row confirm-address" i18n:domain="novaideo">
+  <div class="col-sm-12">
+    <p>
+      <span i18n:translate="">The e-mail address of your account here:</span>
+      <strong class="current-address">${current}</strong>
+    </p>
+    <p>
+      <span i18n:translate="">The address your identity gives now, which is not used here until you have confirmed it:</span>
+      <strong class="pending-address">${address}</strong>
+    </p>
+
+    <tal:confirm condition="valid">
+      <p class="alert alert-warning" i18n:translate="">Once confirmed, this address receives the messages of the site and the links that recover the account. Confirm it only if this mailbox is yours.</p>
+      <form action="${url}" method="post" class="confirm-address-form">
+        <input type="hidden" name="csrf_token"
+               value="${request.session.get_csrf_token()}" />
+        <input type="hidden" name="token" value="${token}" />
+        <input type="submit" name="form.confirm" class="btn btn-primary"
+               value="Use this address" i18n:attributes="value" />
+      </form>
+    </tal:confirm>
+
+    <tal:wait condition="not valid">
+      <p i18n:translate="">A message was sent to that address: open the link it holds while you are signed in here. Only the link of the most recent message works, for two days.</p>
+      <form action="${url}" method="post" class="resend-address-form"
+            tal:condition="can_resend">
+        <input type="hidden" name="csrf_token"
+               value="${request.session.get_csrf_token()}" />
+        <input type="submit" name="form.resend" class="btn btn-default"
+               value="Send the message again" i18n:attributes="value" />
+      </form>
+      <p tal:condition="not can_resend" class="alert alert-warning" i18n:translate="">No more message can be sent to this address. If it is not the right one, correct it at the identity provider; otherwise ask the site administrator.</p>
+    </tal:wait>
+  </div>
+</div>

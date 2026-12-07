@@ -117,9 +117,41 @@
   the site does not start on the placeholder secret of the example
   file, and reports at each start a signing secret shorter than 32
   characters.
+- Behaviour change: the address of a bound account no longer
+  follows the provider's by itself. A new address is proposed: a
+  message is sent to it, and it becomes the account's when its
+  holder, signed in, confirms it (``@@confirmaddress``; a link is
+  good once, for two days; five messages at most per address). The
+  profile form of a bound account has no address field. The unused
+  password-reset links of an account are removed when it is bound,
+  when its address changes and when it is detached.
+- Detaching an account (``oidc_sso.unbind_subject``) closes all its
+  sessions: an authentication cookie now carries the moment its
+  browser signed in, and those signed in until then are refused on
+  every page, connector configured or not. A session is marked for
+  the binding it was opened under.
+- The vote form on amendments describes the candidates of its
+  ballot only (it described any object a returned form named). A
+  ballot paper holds judgments of the ballot on candidates of the
+  ballot; an unknown judgment no longer stops the count.
+- Push notifications (OneSignal) leave once the transaction is
+  committed.
+- A ballot process nobody can vote in, left by a start interrupted
+  under an earlier version, is no longer taken for the ballot of
+  its file: it is removed when that ballot starts, and no longer
+  bars an application to a working group - which no longer counts
+  against its own ceiling. ``moderation_hold.requeue_stranded``
+  puts back in the queue the files such a shell took out of it
+  (once, from ``pshell``).
+- New ``novaideo.session_serializer`` (``pickle`` by default,
+  ``json`` in the modern template): the session cookie written as
+  data; the site reports at each start that pickle is in use. New
+  ``novaideo.auth_timeout`` (seconds; absent by default, one day in
+  the template): a lifetime for the authentication cookie. Both are
+  read strictly; setting the first ends the sessions under way.
 - French strings for the SSO button and the new messages.
   ``docs/{en,fr}/sso-keycloak.md`` rewritten (Keycloak, KuneAgi and
-  AlirPunkto sides). Suite 268/268 (217+51).
+  AlirPunkto sides). Suite 290/290 (239+51).
 ### pyproject, uv.lock and library upgrade - 2026-12-05
 - Packaging moves to a PEP 621 ``pyproject.toml``; ``uv.lock`` is the
   only source of pins and now locks the git commits of the trio and

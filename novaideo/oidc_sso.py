@@ -121,6 +121,7 @@ import base64
 import html
 import datetime
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -137,11 +138,14 @@ except ImportError:  # pragma: no cover
 from pyramid.events import ApplicationCreated, ContextFound
 from pyramid.exceptions import ConfigurationError
 from pyramid.httpexceptions import HTTPForbidden, HTTPFound
+from pyramid.interfaces import IAuthenticationPolicy
 from pyramid.security import forget, remember, NO_PERMISSION_REQUIRED
 from pyramid.threadlocal import get_current_registry
 
 from substanced.util import find_objectmap, find_service, get_oid
 from substanced.event import LoggedIn
+from substanced.interfaces import UserToPasswordReset
+from substanced.principal import groupfinder
 
 from dace.util import find_catalog, getSite, name_chooser
 from dace.objectofcollaboration.principal.util import (
@@ -149,6 +153,7 @@ from dace.objectofcollaboration.principal.util import (
     has_role)
 
 from novaideo import _, log, my_locale_negotiator, AVAILABLE_LANGUAGES
+from novaideo.sessions import signed_in_at
 from novaideo.content.interface import IPerson
 from novaideo.content.person import Person
 
@@ -195,6 +200,29 @@ REAUTH_ATTR = 'oidc_sso_reauth'
 REAUTH_TTL = 300
 #: Tolerated difference between the provider's clock and ours.
 CLOCK_SKEW = 30
+#: Person attribute: the generation of the binding, a random value
+#: drawn each time the account is bound to an identity. A browser
+#: session is marked for ONE binding: detached and bound again, the
+#: account keeps its identifier, not the sessions of its earlier life.
+BINDING_ATTR = 'oidc_sso_binding'
+#: Person attribute: when the sessions of the account were closed for
+#: good (it was detached from its identity). An authentication cookie
+#: issued up to then names nobody any more — see ``session_groups``.
+CLOSED_ATTR = 'oidc_sso_sessions_closed_at'
+#: Person attribute: the address the provider gives for the member
+#: and that waits for its holder to confirm it — ``(address, digest
+#: of the token of the last message, when that message left, how many
+#: messages left)``. Until then the address of the account is the one
+#: it had: see ``_follow_address``.
+ADDRESS_ATTR = 'oidc_sso_pending_address'
+#: How long the link of a confirmation message is good for.
+ADDRESS_TTL = 2 * 86400
+#: The message is sent again when its holder asks: not before that
+#: long …
+ADDRESS_RESEND = 600
+#: … and that many messages at most for one address: a mailbox that
+#: is not the member's is not written to for ever.
+ADDRESS_MESSAGES = 5
 #: Site-root attribute: ``sub`` -> oid of the Person.
 SUBJECTS_ATTR = 'oidc_sso_subjects'
 #: Open sessions are re-proved once a day unless configured otherwise.
@@ -827,6 +855,12 @@ def find_person_by_subject(root, subject):
 
 def bind_subject(root, person, subject):
     setattr(person, SUBJECT_ATTR, subject)
+    # another binding: the browser sessions marked for an earlier one
+    # are not this identity's (see ``opened_through_sso``)
+    setattr(person, BINDING_ATTR, secrets.token_urlsafe(12))
+    # ... and an address that waited to be confirmed was the one of
+    # the identity the account had
+    _forget_address(person)
     _subjects(root, create=True)[subject] = get_oid(person)
 
 
@@ -840,7 +874,9 @@ def unbind_subject(root, person):
     administrator, from ``pshell``; the holder then asks for a
     password by e-mail, signs in and links the account to the identity
     they have now. The token and the password the account had open
-    nothing any more.
+    nothing any more — nor do the browser sessions it had: whoever
+    held the identity the account is taken from may still hold one,
+    and a session is not ended by ending what opened it.
     """
     subject = getattr(person, SUBJECT_ATTR, None)
     subjects = _subjects(root)
@@ -848,12 +884,16 @@ def unbind_subject(root, person):
        subjects.get(subject) == get_oid(person):
         del subjects[subject]
     for name in (SUBJECT_ATTR, CHECKED_ATTR, PARTICIPANT_ATTR,
-                 ADMITTED_ATTR, REAUTH_ATTR):
+                 ADMITTED_ATTR, REAUTH_ATTR, BINDING_ATTR, ADDRESS_ATTR):
         if getattr(person, name, None) is not None:
             setattr(person, name, None)
     if getattr(person, 'api_token', None):
         person.api_token = None
     person.set_password(secrets.token_urlsafe(32))
+    # a link to choose a password, sent before and never used, would
+    # still choose one
+    forget_password_resets(person)
+    close_sessions(person)
     person.reindex()
     log.warning('oidc_sso: the account %s is no longer bound to an '
                 'identity of the provider', get_oid(person))
@@ -866,21 +906,225 @@ def _verified(conf, claims):
         claims.get('email_verified') is True
 
 
-def _follow_address(person, email, conf, claims):
-    """The member's address changed at the source: follow it — when
-    the provider vouches for it, and unless it already belongs to
-    another account here."""
+# ------------------------------------------------ the address of the account
+
+def forget_password_resets(person):
+    """Remove the links to choose a password this account was sent
+    and did not use. They never expire: one sent to a mailbox the
+    account has left, or before the account changed hands, would
+    still open it. Returns their number."""
+    objectmap = find_objectmap(person)
+    if objectmap is None:
+        return 0
+    resets = list(objectmap.targets(person, UserToPasswordReset))
+    for reset in resets:
+        reset.commit_suicide()
+    if resets:
+        log.info('oidc_sso: %s unused password link(s) of the account '
+                 '%s removed', len(resets), get_oid(person, None))
+    return len(resets)
+
+
+def address_follows_identity(request, person):
+    """Is the address of this account the one its identity gives —
+    not one to be typed in the profile form, where nothing would
+    prove that its holder reads it?"""
+    return is_configured(request.registry) and is_sso_account(person)
+
+
+def pending_address(person):
+    """The change of address that waits for its confirmation —
+    ``{'address', 'digest', 'sent_at', 'messages'}`` — or None."""
+    try:
+        address, digest, sent_at, messages = getattr(
+            person, ADDRESS_ATTR, None)
+        address = _normal_email(address)
+        if not address:
+            return None
+        return {'address': address, 'digest': str(digest or ''),
+                'sent_at': float(sent_at), 'messages': int(messages)}
+    except (TypeError, ValueError):
+        return None
+
+
+def _forget_address(person):
+    if getattr(person, ADDRESS_ATTR, None) is not None:
+        setattr(person, ADDRESS_ATTR, None)
+
+
+def _token_digest(token):
+    return hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+
+def holds_address_token(person, token):
+    """Is ``token`` the one of the last confirmation message sent
+    for this account, and is that message recent enough?"""
+    pending = pending_address(person)
+    if pending is None or not pending['digest'] or \
+       not isinstance(token, str) or not token:
+        return False
+    if not 0 <= time.time() - pending['sent_at'] <= ADDRESS_TTL:
+        return False
+    return hmac.compare_digest(_token_digest(token), pending['digest'])
+
+
+def confirm_address_url(request, token=None):
+    """Where the holder of an account confirms the address that
+    waits (see ``views.user_management.confirm_address``)."""
+    return request.resource_url(
+        request.root, '@@confirmaddress',
+        query={'token': token} if token else None)
+
+
+def _mail_address_confirmation(request, address, token):
+    """The message sent to the address that waits. It names neither
+    the account nor its holder: whoever reads that mailbox may be
+    somebody else."""
+    from novaideo.utilities.alerts_utility import alert
+    root = request.root
+    site = getattr(root, 'title', None) or 'KuneAgi'
+    subject = _translated(request, _(
+        '${site}: confirm your e-mail address', mapping={'site': site}))
+    body = _translated(request, _(
+        'Hello,\n\n'
+        'This address was given as the new e-mail address of an '
+        'account on ${site}.\n\n'
+        'If it is yours, sign in on ${site}, then open this link to '
+        'confirm it:\n\n'
+        '${url}\n\n'
+        'The link works for two days, once, and only while you are '
+        'signed in to that account. Until then the address of the '
+        'account does not change.\n\n'
+        'If you asked for nothing, ignore this message: nothing '
+        'changes.\n\n'
+        '${site}',
+        mapping={'site': site,
+                 'url': confirm_address_url(request, token)}))
+    alert('email', [root.get_site_sender()], [address],
+          subject=subject, body=body)
+
+
+def send_address_confirmation(request, person):
+    """Send the message that lets the holder of this account confirm
+    the address that waits — again, when they ask for it.
+
+    Returns ``'sent'``; ``'wait'`` when one left a moment ago;
+    ``'spent'`` when the address got as many as one address gets;
+    None when nothing waits. Each message carries a new link: the
+    one of the message before stops working.
+    """
+    pending = pending_address(person)
+    if pending is None:
+        return None
+    now = time.time()
+    if pending['messages'] >= ADDRESS_MESSAGES:
+        return 'spent'
+    if pending['messages'] and \
+       0 <= now - pending['sent_at'] < ADDRESS_RESEND:
+        return 'wait'
+    token = secrets.token_urlsafe(32)
+    # the digest only: what is read in the database confirms nothing
+    setattr(person, ADDRESS_ATTR, (
+        pending['address'], _token_digest(token), now,
+        pending['messages'] + 1))
+    _mail_address_confirmation(request, pending['address'], token)
+    return 'sent'
+
+
+ADDRESS_EXPIRED = _(
+    'This confirmation link is no longer valid: only the link of the '
+    'most recent message works, for two days.')
+ADDRESS_TAKEN = _(
+    'This address now belongs to another account here: the address '
+    'of your account was not changed.')
+
+
+def confirm_address(request, person, token):
+    """The holder of the account, signed in, presents the token sent
+    to the address that waits: they read that mailbox, the address
+    becomes the one of the account. Returns the problem — None when
+    the address was changed."""
+    if not holds_address_token(person, token):
+        return ADDRESS_EXPIRED
+    address = pending_address(person)['address']
+    _forget_address(person)
+    if any(holder is not person
+           for holder in find_persons_by_email(address)):
+        return ADDRESS_TAKEN
+    person.email = address
+    # the links to choose a password went to the mailbox the account
+    # leaves
+    forget_password_resets(person)
+    person.reindex()
+    log.info('oidc_sso: the holder of the account %s confirmed its '
+             'new address', get_oid(person, None))
+    return None
+
+
+def _address_notice(request, conf, pending):
+    """Tell the member who signs in that an address waits for them."""
+    sdiapi = getattr(request, 'sdiapi', None)
+    if sdiapi is None:
+        return
+    text = _translated(request, _(
+        'Your address at ${provider} is now ${address}. It becomes '
+        'the address of your account here once you have confirmed it '
+        'with the link sent to that address.',
+        mapping={'provider': conf.get('button_title', 'Keycloak'),
+                 'address': pending['address']}))
+    label = _translated(request, _('Confirm my address'))
+    try:
+        # the pages print flash messages as markup: every part is
+        # escaped, the link is ours
+        sdiapi.flash('%s <a class="alert-link" href="%s">%s</a>' % (
+            html.escape(text, quote=False),
+            html.escape(confirm_address_url(request), quote=True),
+            html.escape(label, quote=False)), 'info')
+    except Exception:  # pragma: no cover
+        pass
+
+
+def _follow_address(request, person, email, conf, claims):
+    """The provider gives the member another address than the one of
+    the account.
+
+    It is not taken on the provider's word, even vouched for: a
+    directory can hold an address its member never proved to read
+    (AlirPunkto confirms a change by a message to the address OF
+    BEFORE). That address would then get the messages of the account
+    and, where the account has a password door, the links that
+    recover it. So the address of the account stays what it is; the
+    new one WAITS, a message is sent to it, and it becomes the
+    address of the account when its holder, signed in here, opens
+    the link of that message (``confirm_address``).
+    """
     if not email or email == _normal_email(getattr(person, 'email', None)):
+        # nothing differs (any more): nothing waits
+        _forget_address(person)
         return
     if not _verified(conf, claims):
-        log.warning('oidc_sso: address change not applied, the '
+        log.warning('oidc_sso: address change not proposed, the '
                     'provider does not vouch for the new address')
-    elif find_persons_by_email(email):
-        log.warning('oidc_sso: address change not applied, the '
-                    'new address belongs to another account')
-    else:
-        person.email = email
-        person.reindex()
+        _forget_address(person)
+        return
+    pending = pending_address(person)
+    if pending is None or pending['address'] != email:
+        # (the accounts are walked when an address is announced, not
+        # at each sign-in while it waits: whether it is still free is
+        # asked again when it is confirmed)
+        if find_persons_by_email(email):
+            log.warning('oidc_sso: address change not proposed, the '
+                        'new address belongs to another account')
+            _forget_address(person)
+            return
+        # the first message leaves by itself; the next ones when the
+        # holder asks for them
+        setattr(person, ADDRESS_ATTR, (email, '', 0, 0))
+        send_address_confirmation(request, person)
+        log.info('oidc_sso: the provider gives another address for '
+                 'the account %s: kept as it is until its holder '
+                 'confirms the new one', get_oid(person, None))
+    _address_notice(request, conf, pending_address(person))
 
 
 #: the roles that give more than a member's rights on the whole site
@@ -912,6 +1156,8 @@ def _attach(request, conf, person, subject, how):
         # left behind it (substanced's own login form does not ask
         # the connector)
         person.set_password(secrets.token_urlsafe(32))
+    # nor a link to choose another password, sent before and unused
+    forget_password_resets(person)
     person.reindex()
     log.warning('oidc_sso: the local account %s is now bound to an '
                 'identity of the provider (%s)', get_oid(person), how)
@@ -957,7 +1203,7 @@ def _resolve_person(request, conf, claims, email, link=None):
             # two accounts are not merged: the member stays where
             # they are, and is told
             return None, LINK_TAKEN
-        _follow_address(person, email, conf, claims)
+        _follow_address(request, person, email, conf, claims)
         return person, None
 
     if link:
@@ -966,7 +1212,7 @@ def _resolve_person(request, conf, claims, email, link=None):
             return None, LINK_LOST
         _attach(request, conf, current, subject, 'linked by its holder')
         request.session.pop(SESSION_LINK, None)
-        _follow_address(current, email, conf, claims)
+        _follow_address(request, current, email, conf, claims)
         return current, None
 
     holders = find_persons_by_email(email)
@@ -1474,14 +1720,105 @@ def api_access_allowed(person, registry):
     return not proof_expired(person, registry, factor=2)
 
 
+def _session_mark(person):
+    """What a browser session carries for the account it was opened
+    for: the account, and the binding it was opened under."""
+    oid = str(get_oid(person))
+    binding = getattr(person, BINDING_ATTR, None)
+    return oid + ':' + binding if binding else oid
+
+
 def mark_session(request, person):
     """This browser session was opened for ``person`` by a door of
     the connector: the SSO itself, or the account's API token."""
-    request.session[SESSION_ACCOUNT] = str(get_oid(person))
+    request.session[SESSION_ACCOUNT] = _session_mark(person)
 
 
 def opened_through_sso(request, person):
-    return request.session.get(SESSION_ACCOUNT) == str(get_oid(person))
+    """Was this browser session opened by a door of the connector,
+    for this account as it is bound NOW? The identifier of an account
+    outlives its binding: a session opened under an earlier one (the
+    account was detached, then bound to another identity) is not."""
+    held = request.session.get(SESSION_ACCOUNT)
+    return bool(held) and held == _session_mark(person)
+
+
+# ----------------------------------------------- sessions closed for good
+
+def close_sessions(person):
+    """Close every browser session of this account, for good.
+
+    A session is an authentication cookie in a browser: the site
+    cannot take it back. What it can do is stop believing the cookies
+    of the browsers that signed in up to now.
+    """
+    setattr(person, CLOSED_ATTR, int(time.time()))
+
+
+def _signed_in_at(request):
+    """When the browser of this request signed in, as its
+    authentication cookie says (``sessions.SignedInPolicy``) — None
+    when it does not say: no cookie, a cookie written before cookies
+    said it, another policy."""
+    policy = request.registry.queryUtility(IAuthenticationPolicy)
+    identify = getattr(getattr(policy, 'cookie', None), 'identify', None)
+    if identify is None:
+        return None
+    identity = identify(request)
+    return signed_in_at(identity.get('tokens')) if identity else None
+
+
+def session_closed(person, request):
+    """Did the browser of this request sign in before the sessions of
+    this account were closed?
+
+    Asked of the moment of the SIGN-IN, which the cookie carries, and
+    not of the date of the cookie: a cookie that has a lifetime is
+    written again while it is used, and a request that was under way
+    when the sessions were closed would bring one back dated of
+    afterwards. A sign-in of the very second of the closing is closed
+    too. So is a cookie that does not say when: it was written before
+    cookies said it, hence before anything was closed.
+    """
+    closed_at = getattr(person, CLOSED_ATTR, None)
+    if closed_at is None:
+        return False
+    since = _signed_in_at(request)
+    return since is None or since <= closed_at
+
+
+def session_groups(userid, request):
+    """The callback of the authentication policy: the groups of the
+    account an authentication cookie names — or None, nobody is
+    signed in, when the sessions of that account were closed since
+    its browser signed in.
+
+    Asked where the cookie is believed, so it holds for every page,
+    every call, and whether or not the connector is still configured.
+    """
+    context = getattr(request, 'context', None)
+    if context is not None:
+        # asked many times in a request, answered once (an attribute
+        # of the request object: a replayed request asks again)
+        verdicts = getattr(request, '_oidc_sso_closed', None)
+        if verdicts is None:
+            verdicts = request._oidc_sso_closed = {}
+        closed = verdicts.get(userid)
+        if closed is None:
+            # no object map: a context outside the site, for which
+            # nobody is signed in anyway (``groupfinder`` says so)
+            objectmap = find_objectmap(context)
+            person = objectmap.object_for(userid) \
+                if objectmap is not None else None
+            closed = person is not None and session_closed(person, request)
+            verdicts[userid] = closed
+        if closed:
+            # nor is the cookie written again on the way (a policy
+            # that renews its tickets): it would stay closed, and
+            # last for nothing
+            request._authtkt_reissue_revoked = True
+            return None
+    return groupfinder(userid, request)
 
 
 def reauthenticated(request, person):

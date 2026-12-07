@@ -840,3 +840,25 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   correctif dans pontus, la confirmation d'adresse d'AlirPunkto, les
   secrets gardés dans les ini versionnés. Suite 268/268 (217 + 51) ;
   bout en bout 81/81.
+- **Dixième contre-audit du connecteur : adresses et sessions
+  (07/12/2026).** Cinq constats confirmés, chacun reproduit sur le
+  code du commit précédent ; audit §5.22. Le formulaire de vote sur
+  les amendements prend ses candidats dans le scrutin que conserve
+  le serveur (il montrait tout objet nommé par un formulaire
+  revenu). Une nouvelle adresse donnée par le fournisseur est
+  proposée, et appliquée quand son titulaire, connecté, la confirme
+  depuis le message qui lui est envoyé ; les liens de mot de passe
+  inutilisés d'un compte sont retirés quand il est lié, quand son
+  adresse change, quand il est détaché. Détacher un compte ferme
+  toutes ses sessions, et une session porte la génération de sa
+  liaison. Les notifications poussées attendent la validation. Un
+  processus de scrutin sans urne, laissé par un démarrage interrompu
+  sous une version antérieure, n'est plus pris pour un scrutin
+  (`requeue_stranded` pour les dossiers qu'il a sortis de la file) ;
+  l'archive en porte deux, sans effet. Deux réglages, activés dans
+  le gabarit moderne : le témoin de session écrit en JSON
+  (`novaideo.session_serializer`), une durée de vie pour le témoin
+  d'authentification (`novaideo.auth_timeout`). À faire hors de ce
+  dépôt : la confirmation d'adresse d'AlirPunkto, une expiration des
+  liens de mot de passe (substanced), les fichiers ini et le journal
+  de l'archive. Suite 290/290 (239 + 51) ; bout en bout 104/104.

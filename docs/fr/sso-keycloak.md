@@ -121,13 +121,16 @@ Deux réglages portent les deux niveaux :
    par Keycloak toute adresse de l'annuaire comme vérifiée. KuneAgi
    n'en dépend plus pour rendre son compte à un membre historique
    (il le lie lui-même, voir *Un membre qui avait déjà un compte*) ;
-   il ne lit `email_verified` que pour suivre un changement
-   d'adresse. Savoir ce que l'interrupteur affirme avant de
+   il ne lit `email_verified` que pour **proposer** un changement
+   d'adresse, que le membre confirme ensuite ici (*L'adresse d'un
+   compte*). Savoir ce que l'interrupteur affirme avant de
    l'activer : AlirPunkto confirme une nouvelle adresse par un
    message envoyé à l'adresse **d'avant**, si bien que l'annuaire
    peut porter une adresse dont le membre n'a jamais prouvé la
    maîtrise — c'est pourquoi un compte n'est pas remis ici sur la
-   foi de son adresse (`adopt_by_email`, désactivé).
+   foi de son adresse (`adopt_by_email`, désactivé), et pourquoi une
+   nouvelle adresse n'est pas davantage prise sur la parole de
+   Keycloak.
 
 Avec des membres AlirPunkto fédérés depuis LDAP, le
 `preferred_username` de Keycloak est le **pseudonyme** du membre (le
@@ -180,7 +183,7 @@ réglage. Une faute de frappe ne laisse plus une porte ouverte.
 | `denied_url` | — | adresse ajoutée au message de refus et au bandeau du lecteur (où devenir membre, Coopérateur, où régulariser) |
 | `recheck_after` | `86400` | durée de validité d'une preuve, en secondes ; `0` = illimitée |
 | `adopt_by_email` | `false` | remet un compte préexistant à l'identité qui présente son adresse (voir *Un membre qui avait déjà un compte*) ; désactivé, son titulaire le lie |
-| `require_verified_email` | `true` | exige `email_verified` pour suivre un changement d'adresse, et pour reprendre un compte là où `adopt_by_email` est actif |
+| `require_verified_email` | `true` | exige `email_verified` avant de proposer un changement d'adresse à son titulaire (*L'adresse d'un compte*), et pour reprendre un compte là où `adopt_by_email` est actif |
 | `pseudonym_claim` | `preferred_username` | revendication qui donne son nom public à un nouveau compte ; `none` : pas de pseudonyme |
 | `local_login` | `false` | laisse le formulaire à mot de passe aux comptes liés au SSO |
 | `provision` | `true` | crée le compte à la première venue |
@@ -193,7 +196,7 @@ rien ne change. Configuré, la page de connexion gagne un bouton
 « Se connecter avec … » et deux routes anonymes s'éveillent :
 `/oidcsso/login` et `/oidcsso/callback`.
 
-Deux réglages du site lui-même, dans la même section, portent tout
+Des réglages du site lui-même, dans la même section, portent tout
 ce qui précède :
 
 - `novaideo.secure_cookies = true` tient les témoins de session et
@@ -205,6 +208,29 @@ ce qui précède :
   pas sur le `CHANGE-ME` du fichier d'exemple, et signale à chaque
   démarrage un secret de moins de 32 caractères. Générer chacun par
   `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`.
+- `novaideo.session_serializer = json` écrit le témoin de session
+  comme une donnée. Sans cette ligne c'est un pickle (Pyramid 1.x),
+  et lire un pickle, c'est l'exécuter : qui apprendrait
+  `novaideo.secret` ne se contenterait pas de forger une session, il
+  exécuterait du code sur le serveur. Le site le dit à chaque
+  démarrage tant que la ligne est absente.
+- `novaideo.auth_timeout = 86400` donne une durée de vie au témoin
+  d'authentification : ce nombre de secondes sans usage (soixante au
+  moins). Utilisé, il est renouvelé au bout d'un dixième de ce
+  temps. Sans cette ligne le témoin n'en a pas : sa copie ouvre le
+  compte aussi longtemps que vit `substanced.secret`.
+
+Le gabarit moderne (`etc/production-modern.ini.example`) porte les
+deux derniers ; le site refuse de démarrer sur une valeur qu'il ne
+sait pas lire. Poser le premier vide les sessions en cours (un
+témoin écrit de l'autre façon n'est pas lu) : un formulaire déjà
+ouvert est à recharger, et les comptes liés au SSO y repassent —
+sans s'en apercevoir tant que dure leur session Keycloak. Poser le
+second ferme les témoins d'authentification plus anciens que cette
+durée. Pour déconnecter **tout le monde** d'un coup — à l'ouverture
+du site, ou après l'exposition d'un secret — changer
+`substanced.secret` (qui est un navigateur) et `novaideo.secret`
+(sa session, et les références de ses formulaires).
 
 ## Côté AlirPunkto
 
@@ -220,6 +246,12 @@ membres ordinaires, qui ont pourtant le droit de lire :
 Un membre connecté à AlirPunkto arrive alors sur KuneAgi déjà
 authentifié, sans rien saisir. C'est KuneAgi, et lui seul, qui
 décide ensuite de ce que le compte peut faire.
+
+Une chose est demandée à AlirPunkto lui-même : confirmer la nouvelle
+adresse d'un membre par un message envoyé **à cette adresse**, et
+non à celle d'avant. D'ici là, KuneAgi fait confirmer de nouveau
+l'adresse ici (*L'adresse d'un compte*), ce qui protège le compte
+KuneAgi et non l'identité en amont (*Limites actuelles*).
 
 ## Ce que fait une connexion
 
@@ -240,9 +272,10 @@ décide ensuite de ce que le compte peut faire.
    session de ce navigateur est fermée.
 4. **Identité** : le compte est retrouvé par le **sujet OpenID
    Connect** (`sub`), mémorisé sur la Personne. Un changement
-   d'adresse dans AlirPunkto est suivi (l'adresse KuneAgi est mise à
-   jour) quand Keycloak tient la nouvelle adresse pour vérifiée et
-   qu'aucun autre compte ne la porte ici. Un sujet rencontré pour la
+   d'adresse dans AlirPunkto n'est pas appliqué sur la parole de
+   Keycloak : le compte garde son adresse, la nouvelle attend, et
+   elle devient l'adresse du compte quand le membre la confirme ici
+   (*L'adresse d'un compte*). Un sujet rencontré pour la
    première fois, dont l'adresse est celle d'un **compte
    préexistant**, ne reçoit pas ce compte : la connexion est
    refusée, le membre est invité à le lier (section suivante), et
@@ -290,9 +323,12 @@ l'identité. Ce que le lien change sur le compte :
 - son **mot de passe est remplacé** par un mot de passe aléatoire et
   son **jeton d'API est révoqué** (un administrateur du site garde
   son mot de passe, comme tout compte là où `local_login = true` :
-  voir *Une seule porte pour les comptes liés*) ;
-- son adresse suit celle du fournisseur, si elle est vérifiée et
-  libre ;
+  voir *Une seule porte pour les comptes liés*) ; les liens pour
+  choisir un mot de passe qui lui avaient été envoyés et n'ont pas
+  servi sont retirés ;
+- son adresse reste celle qu'il avait : celle du fournisseur, si
+  elle diffère, est proposée à son titulaire (*L'adresse d'un
+  compte*) ;
 - il ne se connecte plus, dès lors, que par le SSO.
 
 Ce qui est contrôlé : le membre détient le compte (son mot de passe,
@@ -335,6 +371,71 @@ Le compte redevient un compte local, sans mot de passe ni jeton :
 son titulaire demande un mot de passe par courriel, se connecte et
 le lie.
 
+Détacher retire le compte à l'identité qu'il avait — et à qui tenait
+cette identité. Cela **ferme donc aussi toutes les sessions de
+navigateur du compte** : le témoin d'authentification d'un
+navigateur connecté jusqu'au détachement ne désigne plus personne,
+sur aucune page, pour de bon, que le connecteur soit encore
+configuré ou non. (Le témoin porte l'instant où son navigateur s'est
+connecté, qu'un renouvellement du témoin ne change pas ; un témoin
+écrit avant que les témoins ne le portent est fermé avec les
+autres.) Une session ouverte ensuite est marquée pour la liaison
+sous laquelle elle a été ouverte : lié à une autre identité, le
+compte ne prend pas une session de son ancienne liaison pour une
+session de la nouvelle. Les liens pour choisir un mot de passe
+envoyés et non utilisés sont retirés, de même qu'une adresse qui
+attendait sa confirmation. Avant de détacher, vérifier que l'adresse
+du compte est bien celle de son titulaire : c'est là que part le
+nouveau lien de mot de passe.
+
+## L'adresse d'un compte
+
+L'adresse d'un compte reçoit ses messages et, là où le compte a une
+porte par mot de passe (un administrateur du site, `local_login`,
+un compte détaché plus tard), les liens qui permettent de le
+récupérer. Que Keycloak se porte garant d'une adresse n'en fait pas
+une adresse que son membre lit : AlirPunkto confirme un changement
+par un message à l'adresse **d'avant**. Un changement est donc
+**proposé** par le fournisseur et **appliqué** par le membre :
+
+1. Keycloak donne une autre adresse que celle du compte, s'en porte
+   garant (`email_verified`, sauf `require_verified_email = false`)
+   et aucun autre compte ne la porte ici. Le compte **garde son
+   adresse** ; la nouvelle attend, et un message lui est envoyé. Ce
+   message ne nomme ni le compte ni son titulaire — qui lit cette
+   boîte est peut-être quelqu'un d'autre.
+2. Le membre, **connecté ici**, ouvre le lien du message. La page
+   (`@@confirmaddress`) montre les deux adresses et pose la
+   question.
+3. Il confirme, par le formulaire de cette page : la nouvelle
+   adresse est celle du compte, et les liens pour choisir un mot de
+   passe envoyés à la boîte d'avant sont retirés.
+
+Lire la boîte ne suffit pas (le lien ouvert sans être connecté mène
+à la page de connexion ; ouvert par un autre compte, il ne fait
+rien), être connecté ne suffit pas non plus, et suivre un lien ne
+change rien par lui-même : le changement est l'envoi d'un formulaire
+de cette session.
+
+- Un lien sert **une fois**, pendant **deux jours**. La page renvoie
+  un message sur demande : à dix minutes d'intervalle, **cinq
+  messages au plus** pour une adresse, chacun remplaçant le lien du
+  précédent. Le premier message part de lui-même, les suivants
+  seulement sur demande : on n'écrit pas indéfiniment à une boîte
+  qui n'est pas celle du membre.
+- À chaque connexion, un avis rappelle au membre qu'une adresse
+  attend, avec le lien vers cette page.
+- Plus rien n'attend dès que Keycloak redonne l'adresse du compte,
+  une adresse dont il ne se porte pas garant, ou une adresse qu'un
+  autre compte porte. Si un autre compte a pris l'adresse
+  entre-temps, la confirmation est refusée.
+- Le **formulaire de profil** d'un compte lié n'a pas de champ
+  d'adresse : son adresse se change à la coopérative, puis se
+  confirme ici. (Un compte local change toujours son adresse dans
+  son profil, comme il l'a toujours fait.)
+- L'adresse d'un **nouveau** compte est celle que Keycloak donne à
+  sa première visite : voir *Limites actuelles*.
+
 ## Une seule porte pour les comptes liés
 
 Un compte lié au SSO ne passe plus par un mot de passe, ni sur le
@@ -355,6 +456,12 @@ SSO à son premier chargement de page, et refusée pour tout le reste.
 De même, les connecteurs de réseaux sociaux ne créent plus de compte
 quand `required_values` tient la porte, et n'ouvrent pas un compte
 lié.
+
+La marque que porte une session désigne la liaison sous laquelle
+elle a été ouverte : un compte détaché puis relié — à la même
+identité ou à une autre — ne prend pas une session de son ancienne
+liaison pour une session ouverte par le SSO (*Un membre qui avait
+déjà un compte*).
 
 Une session restée inactive plus longtemps que la durée de session
 du site (sept heures) repasse par le SSO de la même façon, sans rien
@@ -465,6 +572,17 @@ modération avant cette version, et décidée après, est publiée sans
 ces deux votes : le droit de l'auteur au jour de la soumission n'a
 pas été noté.
 
+**Un bulletin nomme les candidats de son scrutin.** Quand le
+formulaire qui juge les amendements d'une proposition est refusé
+(une ligne laissée vide), il est réaffiché à partir de ce que le
+navigateur a envoyé — et il décrivait l'objet, quel qu'il soit, que
+le navigateur y avait nommé : le texte d'un amendement d'un autre
+groupe de travail, par exemple. Les candidats sont désormais ceux du
+scrutin conservé côté serveur. Un bulletin qui nomme autre chose,
+nomme deux fois un candidat, ou porte un jugement que le scrutin ne
+propose pas est refusé et n'en montre rien ; le vote et le
+dépouillement ignorent ce qui n'est pas un de leurs candidats.
+
 **Sans électeur, pas de décision.** À la mise en service, ce vivier
 peut être vide ou presque : tant que peu de Coopérateurs ont lié
 leur compte, le tirage ne trouve personne (l'auteur d'un contenu
@@ -504,6 +622,45 @@ transaction qui le laisse en attente ; il en sort dans la
 transaction qui démarre son scrutin, ou lorsqu'il n'attend plus
 (décidé par un modérateur, supprimé). Rien ne retire jamais un
 scrutin : un vote déjà déposé n'est pas perdu par une reprise.
+
+La notification poussée qui prévient un électeur de son scrutin part
+**une fois la transaction validée**, comme les courriels : quand
+deux connexions reprennent le même dossier en même temps, la requête
+rejouée ne prévient personne deux fois, et seul l'électeur du
+scrutin finalement retenu est prévenu.
+
+**Ce qu'une version antérieure a laissé.** Une base qui a tourné
+sous une version où un démarrage pouvait être interrompu — toute
+version d'avant ce connecteur, et ses premiers états — peut porter
+un processus de scrutin **sans urne** : personne ne peut y voter. Il
+n'est plus pris pour le scrutin de son dossier. Le dossier continue
+d'attendre, et la coquille est retirée dans la transaction qui
+démarre son scrutin ; une candidature à un groupe de travail bloquée
+derrière une telle coquille peut être redéposée, et ne se compte
+plus elle-même dans son plafond. N'est retiré que ce qui ne porte ni
+vote, ni votant, ni processus où voter ; une erreur de lecture est
+une erreur, jamais une raison de retirer.
+
+Un dossier qu'une telle coquille avait **sorti de la file** y est
+remis par un administrateur, une fois, après la mise à jour
+(`pshell`) :
+
+    >>> request.root = root
+    >>> from novaideo import moderation_hold
+    >>> [(kind, list(content.state))
+    ...  for kind, content in moderation_hold.stranded(root)]
+    >>> moderation_hold.requeue_stranded(root)
+    >>> import transaction; transaction.commit()
+
+`stranded` liste les dossiers dans leur état d'attente, d'un genre
+soumis à modération, sans scrutin où quelqu'un puisse voter, et dans
+aucune file ; `requeue_stranded` les y inscrit et renvoie leur
+nombre — leur scrutin démarre à la connexion du prochain Coopérateur
+qui peut voter. Les deux ne répondent rien tant que le connecteur
+n'est pas configuré (un dossier sans électeur y est décidé par
+défaut). Aucune étape de l'évolution de la base ne le fait : la
+procédure de migration tient pour un signal d'arrêt toute évolution
+qui n'est pas vide.
 
 Deux requêtes qui traitent le même dossier en même temps — deux
 connexions qui le reprennent, une connexion et un modérateur qui le
@@ -552,9 +709,13 @@ l'objet modifié devrait être choisi par le serveur.
 sont validées et, une seconde fois, là où elles sont exécutées : une
 vue qui ne valide pas n'exécute plus une action pour un lecteur.
 
-**Témoins.** Voir *Côté KuneAgi*. Le témoin de session reste
-sérialisé avec pickle (Pyramid 1.x) : il est exactement aussi sûr
-que `novaideo.secret` est secret (audit de décembre 2026, §4, S1).
+**Témoins.** Voir *Côté KuneAgi*. Sauf
+`novaideo.session_serializer = json`, le témoin de session est un
+pickle (Pyramid 1.x) : il est alors exactement aussi sûr que
+`novaideo.secret` est secret — qui l'apprend exécute du code sur le
+serveur (audit de décembre 2026, §4, S1). Le témoin
+d'authentification vit ce que dit `novaideo.auth_timeout`, sans fin
+par défaut.
 
 ## Limites actuelles
 
@@ -591,8 +752,25 @@ que `novaideo.secret` est secret (audit de décembre 2026, §4, S1).
   Coopérateur, ses propres contenus modérés ne sortiront pas de
   l'attente.
 - Le pseudonyme et le nom sont repris à la création du compte et ne
-  sont pas resynchronisés ensuite ; l'adresse l'est, si elle est
-  vérifiée.
+  sont pas resynchronisés ensuite ; une nouvelle adresse est
+  proposée à son titulaire et appliquée une fois confirmée
+  (*L'adresse d'un compte*).
+- L'adresse d'un **nouveau** compte est celle que Keycloak donne à
+  sa première visite, et rien ne lui est envoyé à confirmer.
+  AlirPunkto prouve une adresse à l'inscription d'un membre, pas
+  quand il en change : un membre qui a changé la sienne là-bas avant
+  de venir ici arrive avec une adresse que personne n'a prouvée. Et
+  quoi que KuneAgi fasse d'une adresse, qui lit la boîte que porte
+  l'annuaire peut y demander à AlirPunkto un nouveau mot de passe,
+  et entrer par le SSO. Le correctif relève d'AlirPunkto : confirmer
+  un changement par un message à la **nouvelle** adresse.
+- Une urne vide qu'un démarrage interrompu a laissée sur un contenu
+  sans la rattacher à son processus (l'autre sorte de reste) n'est
+  pas retirée : elle se lit comme un scrutin où personne n'a voté.
+  Pour une candidature à un groupe de travail, elle en empêche une
+  nouvelle jusqu'à la fin de sa période de validité.
+- Un compte local (jamais lié) change toujours son adresse dans son
+  profil sans confirmation, comme il l'a toujours fait.
 - Un changement de statut qu'aucune connexion ne vient constater
   n'est appliqué qu'à l'expiration de la preuve (`recheck_after`),
   et dépend de la fraîcheur de Keycloak.

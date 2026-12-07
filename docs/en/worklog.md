@@ -781,3 +781,23 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   the start. To do outside this repository: the fix in pontus, the
   address confirmation of AlirPunkto, the secrets kept in the
   versioned ini files. Suite 268/268 (217 + 51); end-to-end 81/81.
+- **Tenth counter-audit of the connector: addresses and sessions
+  (2026-12-07).** Five findings confirmed, each reproduced on the
+  code of the previous commit; audit §5.22. The vote form on
+  amendments takes its candidates from the ballot the server holds
+  (it showed any object a returned form named). A new address given
+  by the provider is proposed, and applied when its holder, signed
+  in, confirms it from the message sent to it; the unused password
+  links of an account are removed when it is bound, when its address
+  changes, when it is detached. Detaching an account closes all its
+  sessions, and a session carries the generation of its binding.
+  Push notifications wait for the commit. A ballot process without a
+  ballot box, left by a start interrupted under an earlier version,
+  is no longer taken for a ballot (`requeue_stranded` for the files
+  it took out of the queue); the delivery holds two, harmless. Two
+  settings, on in the modern template: the session cookie written as
+  JSON (`novaideo.session_serializer`), a lifetime for the
+  authentication cookie (`novaideo.auth_timeout`). To do outside
+  this repository: the address confirmation of AlirPunkto, an expiry
+  for password links (substanced), the ini files and the journal of
+  the delivery. Suite 290/290 (239 + 51); end-to-end 104/104.

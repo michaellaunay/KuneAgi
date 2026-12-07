@@ -18,6 +18,7 @@ from novaideo.content.processes.user_management.behaviors import Edit
 from novaideo.content.person import PersonSchema, Person
 from novaideo.widget import SimpleMappingtWidget
 from novaideo import _
+from novaideo.oidc_sso import address_follows_identity
 
 
 class Password_validator(object):
@@ -104,6 +105,14 @@ class EditView(FormView):
         user = get_current(self.request)
         if self.context is not user and \
            getattr(self.context, 'pseudonym', ''):
+            self.schema = omit(
+                self.schema,
+                ['email'])
+        elif address_follows_identity(self.request, self.context):
+            # the address of an account bound to the single sign-on
+            # is the one its identity gives, once its holder has
+            # confirmed it: written here, it would be one nobody
+            # proved to read
             self.schema = omit(
                 self.schema,
                 ['email'])

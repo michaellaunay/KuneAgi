@@ -14,7 +14,7 @@ from dace.util import (
     find_service as dace_find_service)
 from dace.relations import invalidate_cache
 from dace.objectofcollaboration.principal.util import (
-    grant_roles)
+    grant_roles, revoke_roles)
 
 from novaideo.content.processes.ballot_processes import close_votes
 from novaideo import _, log
@@ -290,6 +290,85 @@ def start_ballot(
             % (process_id, error))
 
     return ballot_proc
+
+
+def ballot_sub_processes(ballot_proc):
+    """The voting sub-processes a ballot process started, as the
+    process itself holds them."""
+    found = []
+    for node in ballot_proc.nodes:
+        found.extend(getattr(node, 'sub_processes', None) or ())
+    return found
+
+
+def _vote_can_be_cast(ballots):
+    """Does the engine hold a process in which a vote of one of these
+    ballots is cast? Asked of the engine itself: the list a
+    sub-process keeps of its vote processes is written last."""
+    runtime = dace_find_service('runtime')
+    for process in runtime.processes:
+        ballot = getattr(process, 'ballot', None)
+        if ballot is not None and any(ballot is known for known in ballots):
+            return True
+    return False
+
+
+def ballot_is_void(ballot_proc):
+    """Is this ballot process an empty shell: nobody can vote in it,
+    and nobody did?
+
+    A ballot is started in one transaction or not at all. It was not
+    always so: the engine wrote it in three instalments, and a start
+    that stopped in between left a ballot process without a ballot
+    box, or a box without the process in which one votes. Such a
+    shell is not a ballot: the file it sits on still waits for one,
+    the applicant it names is not being voted on.
+
+    Void means: no process to vote in, and not one vote nor one voter
+    in any of its boxes. Whatever holds a vote, or can still receive
+    one, is a ballot. Nothing is guessed: an error met while reading
+    comes out as it is — a shell is removed, so this must never
+    answer "void" because something could not be read.
+    """
+    boxes = []
+    for sub_process in ballot_sub_processes(ballot_proc):
+        if sub_process.execution_context.get_involved_collection(
+                'vote_processes'):
+            return False
+        boxes.extend(getattr(sub_process, 'ballots', None) or ())
+    for ballot in boxes:
+        if len(ballot.ballot_box.votes) or len(ballot.report.voters):
+            return False
+    return not (boxes and _vote_can_be_cast(boxes))
+
+
+def discard_void_ballot(context, ballot_proc, role='LocalModerator'):
+    """Remove an empty shell from its content — ONLY what
+    :func:`ballot_is_void` said void: the process, its sub-processes,
+    their empty boxes, and the role it gave to electors who sit in no
+    other ballot on this content."""
+    runtime = dace_find_service('runtime')
+    electors = list(ballot_proc.execution_context.get_involved_collection(
+        'electors') or ())
+    for sub_process in ballot_sub_processes(ballot_proc):
+        for ballot in list(getattr(sub_process, 'ballots', None) or ()):
+            holder = getattr(ballot, '__parent__', None)
+            if holder is not None:
+                holder.delfromproperty('ballots', ballot)
+        if getattr(sub_process, '__parent__', None) is not None:
+            runtime.delfromproperty('processes', sub_process)
+    if getattr(ballot_proc, '__parent__', None) is not None:
+        runtime.delfromproperty('processes', ballot_proc)
+    if ballot_proc in (getattr(context, 'ballot_processes', None) or ()):
+        context.delfromproperty('ballot_processes', ballot_proc)
+    if role and electors:
+        seated = []
+        for other in getattr(context, 'ballot_processes', None) or ():
+            seated.extend(other.execution_context.get_involved_collection(
+                'electors') or ())
+        for elector in electors:
+            if not any(elector is other for other in seated):
+                revoke_roles(user=elector, roles=((role, context),))
 
 
 def remove_vote_processes(ballot_action, runtime):

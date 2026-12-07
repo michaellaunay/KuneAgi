@@ -14,11 +14,16 @@ gave the content of any file the same way. ``novaideo.form_guard``
 seals the reference; what is pinned here is that a form still edits
 its object, and that it edits no other one.
 """
+import datetime
 import io
 import re
 
 import colander
 import deform
+import pytz
+from bs4 import BeautifulSoup
+from pyramid.events import BeforeRender
+from webob.multidict import MultiDict
 
 from dace.objectofcollaboration.principal.util import grant_roles
 from dace.util import name_chooser
@@ -27,8 +32,14 @@ from pontus.file import File, ObjectData, OBJECT_OID, OBJECT_DATA
 from pontus.widget import FileWidget
 
 from novaideo import form_guard
+from novaideo.content.amendment import Amendment
+from novaideo.content.ballot import Ballot
 from novaideo.content.person import Person, Preregistration
+from novaideo.content.proposal import Proposal
+from novaideo.layout import GlobalLayout
 from novaideo.testing import FunctionalTests
+from novaideo.views.ballot_processes.majorityjudgment.vote import (
+    VoteFormView)
 from novaideo.views.user_management.edit import EditView
 from novaideo.views.user_management.registration import RegistrationForm
 
@@ -247,6 +258,159 @@ class TestFormGuard(FunctionalTests):
             field.widget.deserialize(field, {OBJECT_OID: reference})
         with self.assertRaises(colander.Invalid):
             field.schema.deserialize({OBJECT_OID: reference})
+
+    # ----------------------------------------- the vote on amendments
+
+    def _amendments_ballot(self, elector):
+        """A vote on the amendments of a proposal, as the amendment
+        work mode starts it."""
+        # the pages are rendered inside a layout, the harness has none
+        self.request.get_time_zone = pytz.timezone('Europe/Paris')
+        self.config.add_subscriber(
+            lambda event: event.setdefault(
+                'layout', GlobalLayout(None, self.request)), BeforeRender)
+        self.request.user = elector
+        proposal = Proposal(title='Proposal under vote',
+                            text='<p>the text</p>', keywords=['k'])
+        self.root.addtoproperty('proposals', proposal)
+        amendment = Amendment(title='Amendment under vote',
+                              text='<p>the amended text</p>')
+        proposal.addtoproperty('amendments', amendment)
+        amendment.setproperty('author', elector)
+        amendment.text_diff = '<p>the amended text</p>'
+        subjects = [proposal, amendment]
+        ballot = Ballot('MajorityJudgment', [elector], subjects,
+                        datetime.timedelta(days=1), subjects=subjects)
+        proposal.addtoproperty('ballots', ballot)
+        ballot.title = 'Vote on amendments'
+        ballot.run_ballot(context=proposal)
+        return proposal, amendment, ballot
+
+    def _secret_of(self, author):
+        """An amendment being written in another working group."""
+        other = Proposal(title='Another proposal',
+                         text='<p>another text</p>', keywords=['k'])
+        self.root.addtoproperty('proposals', other)
+        secret = Amendment(title='Secret draft',
+                           text='<p>What is kept private</p>')
+        other.addtoproperty('amendments', secret)
+        secret.setproperty('author', author)
+        secret.text_diff = \
+            '<p>What is <span id="explanation">kept</span> private</p>'
+        return secret
+
+    def _vote_form(self, proposal, post=None):
+        """The vote form of the signed-in elector: shown, or given
+        back with ``post``. Returns the view and what it renders
+        (None once the vote is cast)."""
+        self.request.invalidate_cache = True
+        self.request.POST = MultiDict(post or ())
+        view = VoteFormView(proposal, self.request)
+        view.before_update()
+        result = view.update()
+        if not isinstance(result, dict):
+            return view, None
+        return view, result['coordinates'][view.coordinates][0]['body']
+
+    def _controls(self, body, judgment='Good'):
+        """What a browser posts back from this form."""
+        controls = []
+        form = BeautifulSoup(body, 'html.parser').find('form')
+        for field in form.find_all('input'):
+            if field.get('type') == 'radio':
+                if field.get('value') == judgment:
+                    controls.append((field['name'], field['value']))
+            elif field.get('name'):
+                controls.append((field['name'], field.get('value', '')))
+        controls.append(('Vote', 'Vote'))
+        return controls
+
+    def _swap(self, controls, old, new):
+        return [(name, new if value == old else value)
+                for name, value in controls]
+
+    def test_a_refused_vote_shows_the_candidates_of_its_ballot_only(self):
+        """A form that is not valid is shown again with what was
+        posted: the vote form built the description of each candidate
+        from the reference that came back, so anybody with a seat in
+        a ballot could read any object of the site — title, author,
+        text — by naming it in place of a candidate."""
+        alice = self._member('alice@example.com', 'alice')
+        bob = self._member('bob@example.com', 'bob')
+        secret = self._secret_of(bob)
+        proposal, amendment, ballot = self._amendments_ballot(alice)
+        view, body = self._vote_form(proposal)
+        self.assertIn('Proposal under vote', body)
+        self.assertIn('Amendment under vote', body)
+        controls = self._controls(body)
+        references = [value for name, value in controls
+                      if name == OBJECT_OID]
+        self.assertEqual(
+            [form_guard.oid_of(reference) for reference in references],
+            [get_oid(proposal), get_oid(amendment)])
+        # a reference sealed for this very form, as one kept from
+        # another ballot on the same proposal would be
+        with form_guard.form_scope(VoteFormView, proposal):
+            sealed = view.schema.serialize(
+                {'candidates': [secret]})['candidates'][0][OBJECT_OID]
+        self.assertEqual(form_guard.oid_of(sealed), get_oid(secret))
+        self.assertIn('~', sealed)
+        signature = references[1].split('~')[1]
+        for forged in (str(get_oid(secret)),
+                       str(get_oid(secret)) + '~' + signature,
+                       sealed,
+                       references[0]):    # the same candidate twice
+            view, body = self._vote_form(
+                proposal, self._swap(controls, references[1], forged))
+            self.assertIsNotNone(body, forged)
+            self.assertNotIn('Secret draft', body, forged)
+            self.assertNotIn('private', body, forged)
+            self.assertNotIn(secret.__name__, body, forged)
+            self.assertIn('Proposal under vote', body, forged)
+            self.assertEqual(list(ballot.ballot_box.votes), [], forged)
+            self.assertEqual(list(ballot.report.voters), [], forged)
+
+        # a judgment the ballot does not know is not a vote either
+        junk = [(name, 'Whatever' if value == 'Good' else value)
+                for name, value in controls]
+        view, body = self._vote_form(proposal, junk)
+        self.assertIsNotNone(body)
+        self.assertEqual(list(ballot.ballot_box.votes), [])
+        # ... and the form the site rendered is taken
+        view, body = self._vote_form(proposal, controls)
+        self.assertIsNone(body)
+        votes = list(ballot.ballot_box.votes)
+        self.assertEqual(len(votes), 1)
+        self.assertEqual(dict(votes[0].value), {
+            get_oid(proposal): 'Good', get_oid(amendment): 'Good'})
+        self.assertEqual(list(ballot.report.voters), [alice])
+
+    def test_a_vote_holds_judgments_on_candidates_of_its_ballot(self):
+        """Whatever sends it, what is written in the ballot box is a
+        judgment of the ballot on a candidate of the ballot: an
+        unknown judgment stopped the count of every ballot paper."""
+        alice = self._member('alice@example.com', 'alice')
+        bob = self._member('bob@example.com', 'bob')
+        secret = self._secret_of(bob)
+        proposal, amendment, ballot = self._amendments_ballot(alice)
+        view, body = self._vote_form(proposal)
+        vote = list(view.behaviors_instances.values())[0]
+        vote.start(proposal, self.request, {'candidates': [
+            {OBJECT_DATA: proposal, 'judgment': 'Good'},
+            {OBJECT_DATA: amendment, 'judgment': 'Whatever'},
+            {OBJECT_DATA: secret, 'judgment': 'Excellent'},
+            {'judgment': 'Excellent'}]})
+        votes = list(ballot.ballot_box.votes)
+        self.assertEqual(len(votes), 1)
+        self.assertEqual(dict(votes[0].value), {get_oid(proposal): 'Good'})
+        # a ballot paper written before this was checked
+        votes[0].value[get_oid(amendment)] = 'Whatever'
+        votes[0].value[get_oid(secret)] = 'Excellent'
+        result = ballot.report.ballottype.calculate_votes(votes)
+        self.assertEqual(sorted(result), sorted(
+            [get_oid(proposal), get_oid(amendment)]))
+        self.assertEqual(result[get_oid(proposal)]['Good'], 1)
+        self.assertEqual(sum(result[get_oid(amendment)].values()), 0)
 
     def test_the_guard_is_installed_once(self):
         deserialize = ObjectData.deserialize

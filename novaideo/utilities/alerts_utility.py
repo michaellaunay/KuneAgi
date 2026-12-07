@@ -8,7 +8,9 @@
 import json
 import requests
 import re
+import transaction
 from persistent.list import PersistentList
+from transaction._transaction import Status
 # from urllib.request import urlopen
 
 from pyramid.threadlocal import get_current_request
@@ -189,6 +191,42 @@ def alert_sms(senders=[], recipients=[], exclude=[], **kwargs):
         send_sms(request, to, message)
 
 
+PUSH_URL = "https://onesignal.com/api/v1/notifications"
+
+
+def post_notification(header, payload):
+    """Hand a push notification to the service."""
+    try:
+        requests.post(
+            PUSH_URL, headers=header, data=json.dumps(payload), timeout=0.1)
+    except Exception as error:
+        log.warning(error)
+
+
+def _once_committed(status, send, args):
+    if status:
+        send(*args)
+
+
+def after_commit(send, *args):
+    """Do ``send(*args)`` once what the request did is recorded, and
+    not at all if it is not.
+
+    A mail waits for the transaction; what is posted to a service
+    leaves at once. A request that loses a race is thrown away and
+    run again, and a ballot whose start fails is taken back: said at
+    once, a notification told people of what never happened — an
+    elector drawn by the request that lost was called to a ballot
+    they have no seat in.
+    """
+    current = transaction.get()
+    if current.status == Status.COMMITTED:
+        # called from what follows the commit: it is recorded
+        send(*args)
+    else:
+        current.addAfterCommitHook(_once_committed, (send, args))
+
+
 def alert_internal(senders=[], recipients=[], exclude=[], **kwargs):
     """
         recipients: [user1, user2],
@@ -230,12 +268,9 @@ def alert_internal(senders=[], recipients=[], exclude=[], **kwargs):
                 # if excluded_ids:
                 #     payload["excluded_player_ids"] = excluded_ids
 
-                try:
-                    requests.post(
-                        "https://onesignal.com/api/v1/notifications",
-                        headers=header, data=json.dumps(payload), timeout=0.1)
-                except Exception as error:
-                    log.warning(error)
+                # written now, with what the request sees; sent once
+                # the request is recorded
+                after_commit(post_notification, header, payload)
 
             if recipients != 'all':
                 players_ids = [getattr(user, 'notification_ids', [])

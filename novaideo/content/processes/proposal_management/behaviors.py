@@ -44,7 +44,7 @@ from novaideo.content.interface import (
 from ..user_management.behaviors import (
     global_user_processsecurity,
     access_user_processsecurity)
-from novaideo import _, nothing
+from novaideo import _, nothing, log
 from novaideo.content.proposal import Proposal
 from ..comment_management import VALIDATOR_BY_CONTEXT
 from novaideo.content.correlation import CorrelationType
@@ -75,7 +75,7 @@ from . import end_work, remove_participant_from_ballots
 from novaideo.content.processes.content_ballot_management import (
     ballot_result, close_ballot,
     ELECTORS_NB, start_ballot, remove_ballot_processes,
-    get_ballot_alert_data)
+    get_ballot_alert_data, ballot_is_void, discard_void_ballot)
 from novaideo.moderation_hold import start_or_hold
 from novaideo.oidc_sso import (
     eligible_electors, may_be_drawn, may_vote, is_configured)
@@ -1415,16 +1415,39 @@ def participate_roles_validation(process, context):
         not working_group.is_member(user)
 
 
+def participation_ballot_processes(context, user):
+    """The ballot processes on this proposal about the application
+    of this member (the member or their mask) to its working group."""
+    candidates = [c for c in (user, getattr(user, 'mask', None))
+                  if c is not None]
+    return [
+        ballot
+        for ballot in getattr(context, 'ballot_processes', None) or ()
+        if getattr(ballot, 'id', None) == 'proposalparticipation' and
+        any(getattr(ballot, 'participant', None) is c for c in candidates)]
+
+
 def participation_under_vote(context, user):
     """Is the application of this member to the working group being
     voted? The ballot process lives on the proposal as long as the
-    vote lasts, and names the applicant (the member or their mask)."""
-    candidates = [c for c in (user, getattr(user, 'mask', None))
-                  if c is not None]
-    return any(
-        getattr(ballot, 'id', None) == 'proposalparticipation' and
-        any(getattr(ballot, 'participant', None) is c for c in candidates)
-        for ballot in getattr(context, 'ballot_processes', None) or ())
+    vote lasts, and names the applicant. An empty shell left by an
+    interrupted start is not a vote: nobody can vote in it, and the
+    applicant it names would wait for ever."""
+    return any(not ballot_is_void(ballot)
+               for ballot in participation_ballot_processes(context, user))
+
+
+def clear_participation_shells(context, user):
+    """Remove the empty shells an interrupted start left for the
+    application of this member, before it is taken up again."""
+    for ballot in participation_ballot_processes(context, user):
+        if ballot_is_void(ballot):
+            log.warning(
+                'working group: the application of %s to %s carried '
+                'a ballot nobody could vote in (an interrupted '
+                'start): removed', get_oid(user, None),
+                get_oid(context, None))
+            discard_void_ballot(context, ballot)
 
 
 def participate_processsecurity_validation(process, context):
@@ -1434,6 +1457,11 @@ def participate_processsecurity_validation(process, context):
     working_group = context.working_group
     participations = user.get_wg_participations(user) \
         if hasattr(user, 'get_wg_participations') else []
+    # the applications to the OTHER groups: one left on the list of
+    # this group by a ballot that never started is the application
+    # being filed again, it would otherwise count against itself
+    participations = [group for group in participations
+                      if group is not working_group]
     wgs = user.get_active_working_groups(user) \
         if hasattr(user, 'get_active_working_groups') else []
     # an applicant whose vote is under way waits for it. One left on
@@ -1593,6 +1621,9 @@ class Participate(InfiniteCardinality):
         mask = user.get_mask(root) if hasattr(user, 'get_mask') else user
         member = mask if appstruct.get('anonymous', False) and mask else user
         working_group = context.working_group
+        # what an interrupted start left of an earlier application
+        # goes with this one
+        clear_participation_shells(context, user)
         if not getattr(root, 'working_group_composition_control', True):
             accept_participation(context, request, member, root)
         else:

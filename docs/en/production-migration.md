@@ -57,7 +57,7 @@ The supporting artifacts referenced here are in the repository:
    migration journal. On the target host build with `SIBLINGS=0`
    (strictly the locked commits). The build is a valid target only
    when both CI floors are green at that commit AND the full
-   characterisation suite (268 tests, 217 + 51) passes locally on the
+   characterisation suite (290 tests, 239 + 51) passes locally on the
    fresh build, in its two halves (the
    exact `-m` filters are in
    [`modern-harness.md`](modern-harness.md)). This proves the target
@@ -72,8 +72,20 @@ The supporting artifacts referenced here are in the repository:
    print(secrets.token_urlsafe(48))"` — and the same in both ini
    files: the site does not start on the `CHANGE-ME` of the
    template, and reports a secret shorter than 32 characters at each
-   start. Keep `novaideo.secure_cookies = true` (the site is served
-   over HTTPS). Keep
+   start. Do not carry the secrets of the legacy instance over:
+   new ones sign every browser out at the switch, which is wanted (a
+   session of before is a pickle; and if that instance ran on the
+   values of the versioned ini files, they are public). Keep
+   `novaideo.secure_cookies = true` (the
+   site is served over HTTPS), and `novaideo.session_serializer =
+   json` and `novaideo.auth_timeout` as the template sets them: the
+   session cookie is written as data, the authentication cookie has
+   a lifetime ([`sso-keycloak.md`](sso-keycloak.md), *KuneAgi
+   side*). Ini files written before these lines existed — those of
+   the 2026-08 delivery — do not carry them: check, three lines
+   per file, with
+   `grep -n 'secure_cookies\|session_serializer\|auth_timeout' etc/production*.ini`.
+   Keep
    `tm.annotate_user = false` (not optional on the modern stack) and
    keep the **wake-up profile block** as shipped for now
    (`novaideo.mail_debug = true` → `var/mail-out/`, `sms.service` →
@@ -151,6 +163,12 @@ legacy instance is untouched).
    last line — went to that port: the old stack answers 200
    too.
 4. Only then flip DNS to the new instance.
+
+When the Keycloak connector is switched on
+([`sso-keycloak.md`](sso-keycloak.md)), run once the `stranded`
+check of its *Ballots* section: it lists the moderated files that an
+interrupted start of an earlier version left waiting outside the
+queue. Measured on the 2026-08 delivery: none.
 
 ## 7. Rollback
 

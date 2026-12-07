@@ -218,8 +218,10 @@ class MajorityJudgment(object):
 
         for vote in votes:
             for oid, judgment in vote.value.items():
-                subject = get_obj(oid)
-                if subject in self.report.subjects:
+                # a candidate and a judgment of this ballot: one
+                # ballot paper with anything else in it would
+                # otherwise stop the count of all of them
+                if oid in result and judgment in result[oid]:
                     result[oid][judgment] += 1
 
         return result

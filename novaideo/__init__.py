@@ -1211,6 +1211,12 @@ def set_cookie_policies(config):
     would otherwise walk away with the session of whoever reads it.
     Where the site is served over HTTPS (``novaideo.secure_cookies =
     true``) neither travels in clear either.
+
+    Two settings an instance chooses when it can end its sessions
+    (each of them does): ``novaideo.session_serializer = json`` writes
+    the session as data instead of a pickle (see ``sessions.py``), and
+    ``novaideo.auth_timeout`` gives the authentication cookie a
+    lifetime, in seconds without use — it had none.
     """
     settings = config.registry.settings
     secret = settings.get('novaideo.secret')
@@ -1228,23 +1234,47 @@ def set_cookie_policies(config):
             % (settings.get('novaideo.secure_cookies'),))
 
     secure = secure == 'true'
+    from novaideo.sessions import (
+        SignedInPolicy, auth_timeout, session_serializer)
+    try:
+        serializer = session_serializer(settings)
+        ticket_timeout = auth_timeout(settings)
+    except ValueError as error:
+        raise ConfigurationError(str(error))
+
+    if serializer is None:
+        log.warning(
+            'The session cookie is written with pickle (the default '
+            'of Pyramid 1.x): whoever learns novaideo.secret runs '
+            'code on this server. novaideo.session_serializer = json '
+            'writes it as data (the sessions under way end).')
+
     session_factory = SignedCookieSessionFactory(
         secret,
         timeout=DEFAULT_SESSION_TIMEOUT,
         reissue_time=3600,
         httponly=True,
-        secure=secure)
+        secure=secure,
+        serializer=serializer)
     config.set_session_factory(session_factory)
     auth_secret = settings.get('substanced.secret')
     if auth_secret:
         check_signing_secret('substanced.secret', auth_secret)
         # substanced builds its policy with the defaults of Pyramid:
-        # the same one here, with a cookie scripts cannot read
-        from pyramid.authentication import AuthTktAuthenticationPolicy
-        from substanced.principal import groupfinder
-        config.set_authentication_policy(AuthTktAuthenticationPolicy(
-            auth_secret, callback=groupfinder,
-            http_only=True, secure=secure))
+        # the same one here, with a cookie scripts cannot read — and
+        # which names nobody once the sessions of its account were
+        # closed (an account detached from its identity): the cookie
+        # says when its browser signed in
+        from novaideo.oidc_sso import session_groups
+        lifetime = {}
+        if ticket_timeout:
+            # a cookie left unused that long names nobody; one that
+            # is used is renewed well before
+            lifetime = {'timeout': ticket_timeout,
+                        'reissue_time': ticket_timeout // 10}
+        config.set_authentication_policy(SignedInPolicy(
+            auth_secret, callback=session_groups,
+            http_only=True, secure=secure, **lifetime))
 
 
 def main(global_config, **settings):

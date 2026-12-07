@@ -116,12 +116,15 @@ Two settings carry the two levels:
    announce every address of the directory as verified. KuneAgi no
    longer depends on it to give a historical member their account
    back (they link it themself, see *A member who already had an
-   account*); it reads `email_verified` only to follow a member's
-   change of address. Know what the switch asserts before turning it
-   on: AlirPunkto confirms a new address by a message sent to the
-   address **of before**, so the directory can hold an address its
-   member never proved to control — which is why an account is not
-   handed over on its address here (`adopt_by_email`, off).
+   account*); it reads `email_verified` only to **propose** a
+   member's change of address, which the member then confirms here
+   (*The address of an account*). Know what the switch asserts
+   before turning it on: AlirPunkto confirms a new address by a
+   message sent to the address **of before**, so the directory can
+   hold an address its member never proved to control — which is why
+   an account is not handed over on its address here
+   (`adopt_by_email`, off), and why a new address is not taken on
+   Keycloak's word either.
 
 With AlirPunkto members federated from LDAP, Keycloak's
 `preferred_username` is the member's **pseudonym** (the LDAP `cn`
@@ -171,7 +174,7 @@ the message names the setting. A typo no longer leaves a gate open.
 | `denied_url` | — | address appended to the refusal message and to the reader's notice (where to become a member, a Cooperator, where to settle) |
 | `recheck_after` | `86400` | how long a proof is good for, in seconds; `0` = no limit |
 | `adopt_by_email` | `false` | hands a pre-existing account over to the identity that presents its address (see *A member who already had an account*); off, its holder links it |
-| `require_verified_email` | `true` | requires `email_verified` to follow a change of address, and to adopt an account where `adopt_by_email` is on |
+| `require_verified_email` | `true` | requires `email_verified` before a change of address is proposed to its holder (*The address of an account*), and to adopt an account where `adopt_by_email` is on |
 | `pseudonym_claim` | `preferred_username` | claim that gives a new account its public name; `none`: no pseudonym |
 | `local_login` | `false` | leaves the password form to SSO-bound accounts |
 | `provision` | `true` | creates the account on first visit |
@@ -184,8 +187,8 @@ changes. Configured, the login page gains a "Log in with …" button
 and two anonymous routes wake up: `/oidcsso/login` and
 `/oidcsso/callback`.
 
-Two settings of the site itself, in the same section, carry all of
-the above:
+Settings of the site itself, in the same section, carry all of the
+above:
 
 - `novaideo.secure_cookies = true` keeps the session and
   authentication cookies off plain HTTP — to set wherever the site
@@ -196,6 +199,27 @@ the above:
   the `CHANGE-ME` of the example file, and reports at each start a
   secret shorter than 32 characters. Generate each with
   `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`.
+- `novaideo.session_serializer = json` writes the session cookie as
+  data. Without the line it is a pickle (Pyramid 1.x), and reading a
+  pickle runs it: whoever learned `novaideo.secret` would not only
+  forge a session, they would run code on the server. The site says
+  so at each start while the line is absent.
+- `novaideo.auth_timeout = 86400` gives the authentication cookie a
+  lifetime: that many seconds without use (sixty at least). Used, it
+  is renewed after a tenth of that time. Without the line the cookie
+  has none: a copy of it opens the account for as long as
+  `substanced.secret` lives.
+
+The modern template (`etc/production-modern.ini.example`) carries
+the last two; the site refuses to start on a value it cannot read.
+Setting the first empties the sessions under way (a cookie written
+the other way is not read): a form already open is to be reloaded,
+and the accounts bound to the SSO go through it again — unnoticed
+while their Keycloak session lasts. Setting the second closes the
+authentication cookies older than that time. To sign **everybody**
+out at once — when the site opens, or after a secret was exposed —
+change `substanced.secret` (who a browser is) and `novaideo.secret`
+(its session, and the references of its forms).
 
 ## AlirPunkto side
 
@@ -211,6 +235,12 @@ members, who are entitled to read:
 A member logged in to AlirPunkto then lands on KuneAgi already
 authenticated, without typing anything. KuneAgi, and KuneAgi alone,
 then decides what the account may do.
+
+One thing is asked of AlirPunkto itself: that it confirm a member's
+new address by a message sent **to that address**, not to the one of
+before. Until it does, KuneAgi has the member confirm the address
+again here (*The address of an account*), which protects the KuneAgi
+account and not the identity upstream (*Current limits*).
 
 ## What a login does
 
@@ -230,9 +260,10 @@ then decides what the account may do.
    session of that browser is closed.
 4. **Identity**: the account is found by the **OpenID Connect
    subject** (`sub`), remembered on the Person. A change of address
-   in AlirPunkto is followed (the KuneAgi address is updated) when
-   Keycloak holds the new address as verified and no other account
-   here carries it. A subject met for the first time whose address
+   in AlirPunkto is not applied on Keycloak's word: the account
+   keeps its address, the new one waits, and it becomes the address
+   of the account when the member confirms it here (*The address of
+   an account*). A subject met for the first time whose address
    is the one of a **pre-existing account** is not given that
    account: the login is refused, the member is told to link it
    (next section), and no second account is created. The match is on
@@ -275,8 +306,10 @@ identity. What the link changes on the account:
 - its **password is replaced** by a random one and its **API token
   is revoked** (a site administrator keeps the password, as does
   every account where `local_login = true`: see *One door for bound
-  accounts*);
-- its address follows the provider's, when verified and free;
+  accounts*); the links to choose a password that it was sent and
+  did not use are removed;
+- its address stays the one it had: the provider's, when it differs,
+  is proposed to its holder (*The address of an account*);
 - from then on it signs in through the SSO only.
 
 What is checked: the member holds the account (its password, given
@@ -316,6 +349,66 @@ administrator detaches the account, from `pshell`:
 The account is a local one again, without password or token: its
 holder asks for a password by e-mail, signs in and links it.
 
+Detaching takes the account from the identity it had — and from
+whoever held that identity. So it also **closes every browser
+session of the account**: the authentication cookie of a browser
+that signed in up to the detachment names nobody any more, on any
+page, for good, and whether or not the connector is still
+configured. (The cookie carries the moment its browser signed in,
+which a renewal of the cookie does not change; one written before
+cookies carried it is closed with the others.) A session opened
+afterwards is marked for the binding it was opened under: bound to
+another identity, the account does not take a session of its former
+binding for one of the new. The links to choose a password that were
+sent and not used are removed, and so is an address that waited for
+its confirmation. Before detaching, check that the address of the
+account is its holder's: that is where the new password link goes.
+
+## The address of an account
+
+The address of an account receives its messages and, where the
+account has a password door (a site administrator, `local_login`,
+an account detached later), the links that recover it. Keycloak
+vouching for an address does not make it one its member reads:
+AlirPunkto confirms a change by a message to the address **of
+before**. So a change is **proposed** by the provider and
+**applied** by the member:
+
+1. Keycloak gives another address than the account's, vouches for it
+   (`email_verified`, unless `require_verified_email = false`) and no
+   other account here carries it. The account **keeps its address**;
+   the new one waits, and a message is sent to it. The message names
+   neither the account nor its holder — whoever reads that mailbox
+   may be somebody else.
+2. The member, **signed in here**, opens the link of the message.
+   The page (`@@confirmaddress`) shows the two addresses and asks.
+3. They confirm, by the form of that page: the new address is the
+   account's, and the links to choose a password that were sent to
+   the mailbox of before are removed.
+
+Reading the mailbox is not enough (the link opened signed out leads
+to the login page; opened by another account, it does nothing),
+being signed in is not enough either, and following a link changes
+nothing by itself: the change is a form post of that session.
+
+- A link works **once**, for **two days**. The page sends another
+  message on request: ten minutes apart, **five messages at most**
+  for one address, each replacing the link of the one before. The
+  first message leaves by itself, the next ones only when asked: a
+  mailbox that is not the member's is not written to for ever.
+- At each sign-in a notice reminds the member that an address waits,
+  with the link to that page.
+- Nothing waits any more as soon as Keycloak gives the address of
+  the account again, an address it does not vouch for, or one
+  another account carries. If another account took the address
+  meanwhile, the confirmation is refused.
+- The **profile form** of a bound account has no address field: its
+  address changes at the cooperative, then is confirmed here. (A
+  local account still changes its address in its profile, as it
+  always did.)
+- The address of a **new** account is the one Keycloak gives at its
+  first visit: see *Current limits*.
+
 ## One door for bound accounts
 
 An account bound to the SSO no longer goes through a password,
@@ -334,6 +427,11 @@ binding — is sent through the SSO at its first page load, and
 refused on anything else. Likewise the social-network connectors no
 longer create an account when `required_values` keeps the door, and
 do not open a bound one.
+
+The mark a session carries names the binding it was opened under:
+an account detached and then bound again — to the same identity or
+to another — does not take a session of its former binding for one
+the SSO opened (*A member who already had an account*).
 
 A session left idle longer than the site's session lifetime (seven
 hours) goes through the SSO again in the same way, unnoticed while
@@ -440,6 +538,16 @@ version, and decided after, is published without those two votes:
 the author's right on the day of the submission was not written
 down.
 
+**A ballot paper names the candidates of its ballot.** When the
+form that judges the amendments of a proposal is refused (a line
+left empty), it is shown again from what the browser sent — and it
+described whatever object the browser had named there: the text of
+an amendment of another working group, for one. The candidates are
+now those of the ballot kept on the server. A paper that names
+anything else, names a candidate twice, or carries a judgment the
+ballot does not offer is refused and shows nothing of it; the vote
+and the count ignore what is not a candidate of theirs.
+
 **No elector, no decision.** At go-live that pool may be empty or
 nearly so: while few Cooperators have bound their account, the draw
 finds nobody (the author of a content is never their own elector).
@@ -476,6 +584,42 @@ in the transaction that leaves it waiting; it leaves the queue in
 the transaction that starts its ballot, or when it no longer waits
 (decided by a moderator, removed). Nothing ever removes a ballot: a
 vote already cast is not lost to a retry.
+
+The push notification that tells an elector of their ballot leaves
+**once the transaction is committed**, like the e-mails: when two
+sign-ins take the same file up at once, the request that is run
+again tells nobody twice, and only the elector of the ballot that
+was kept is told.
+
+**What an earlier version left.** A database that ran a version in
+which a start could be interrupted — any version before this
+connector, and its first states — can hold a ballot process
+**without a ballot box**: nobody can vote in it. It is no longer
+taken for the ballot of its file. The file keeps waiting, and the
+shell is removed in the transaction that starts its ballot; an
+application to a working group stuck behind such a shell can be made
+again, and no longer counts against its own limit. Only what holds
+no vote, no voter and no process to vote in is removed; a read error
+is an error, never a reason to remove.
+
+A file such a shell had taken **out of the queue** is put back by an
+administrator, once, after the update (`pshell`):
+
+    >>> request.root = root
+    >>> from novaideo import moderation_hold
+    >>> [(kind, list(content.state))
+    ...  for kind, content in moderation_hold.stranded(root)]
+    >>> moderation_hold.requeue_stranded(root)
+    >>> import transaction; transaction.commit()
+
+`stranded` lists the files in their waiting state, of a kind that is
+moderated, with no ballot in which somebody can vote, and in no
+queue; `requeue_stranded` queues them and returns their number —
+their ballot starts when the next Cooperator who can vote signs in.
+Both answer nothing while the connector is not configured (a file
+without elector is decided by default there). No step of the
+database evolution does it: the migration runbook reads anything but
+an empty evolution as a stop signal.
 
 Two requests that deal with the same file at once — two sign-ins
 that take it up, a sign-in and a moderator who decides it, a
@@ -522,9 +666,13 @@ object should be chosen by the server.
 validated and, a second time, where they are run: a view that does
 not validate no longer runs an action for a reader.
 
-**Cookies.** See *KuneAgi side*. The session cookie is still
-serialised with pickle (Pyramid 1.x): it is exactly as safe as
-`novaideo.secret` is secret (audit of December 2026, §4, S1).
+**Cookies.** See *KuneAgi side*. Unless
+`novaideo.session_serializer = json` is set, the session cookie is a
+pickle (Pyramid 1.x): it is then exactly as safe as
+`novaideo.secret` is secret — whoever learns it runs code on the
+server (audit of December 2026, §4, S1). The authentication cookie
+lives as long as `novaideo.auth_timeout` says, without end by
+default.
 
 ## Current limits
 
@@ -557,7 +705,24 @@ serialised with pickle (Pyramid 1.x): it is exactly as safe as
   the site lastingly counts a single Cooperator, their own moderated
   contents will not leave the wait.
 - Pseudonym and name are taken at account creation and not
-  resynchronised afterwards; the address is, when verified.
+  resynchronised afterwards; a new address is proposed to its holder
+  and applied once confirmed (*The address of an account*).
+- The address of a **new** account is the one Keycloak gives at its
+  first visit, and nothing is sent to it to confirm. AlirPunkto
+  proves an address when a member registers, not when they change
+  it: a member who changed theirs there before ever coming here
+  arrives with an address nobody proved. And whatever KuneAgi does
+  with an address, whoever reads the mailbox the directory holds can
+  ask AlirPunkto for a new password there, and come in through the
+  SSO. The fix belongs in AlirPunkto: confirm a change by a message
+  to the **new** address.
+- An empty ballot box that an interrupted start left on a content
+  without tying it to its process (the other kind of leftover) is
+  not removed: it reads as a ballot nobody voted in. For an
+  application to a working group it bars a new one until its
+  validity period is over.
+- A local account (never bound) still changes its address in its
+  profile without a confirmation, as it always did.
 - A change of status that no login comes to observe is only applied
   when the proof expires (`recheck_after`), and depends on Keycloak's
   freshness.

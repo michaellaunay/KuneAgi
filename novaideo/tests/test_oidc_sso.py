@@ -35,6 +35,7 @@ import base64
 import contextlib
 import datetime
 import json
+import re
 import time
 
 import pytz
@@ -516,12 +517,24 @@ class TestOidcSso(FunctionalTests):
         response = self._callback()
         self.assertEqual(response.location, 'http://example.com/after')
         self.assertEqual(person.email, 'old@example.com')
+        self.assertIsNone(oidc_sso.pending_address(person))
+        # vouched for, it is still what the provider SAYS: the member
+        # signs in, the account keeps its address until its holder
+        # has shown they read the new one
         self._prime_session()
         self._wire_provider(self._claims(
             'new@example.com', sub='sub-7', email_verified=True))
         response = self._callback()
         self.assertEqual(response.location, 'http://example.com/after')
         self.assertEqual(len(users), before)
+        self.assertEqual(person.email, 'old@example.com')
+        self.assertEqual(
+            oidc_sso.pending_address(person)['address'], 'new@example.com')
+        self.assertIs(
+            oidc_sso.find_person_by_subject(self.root, 'sub-7'), person)
+        token = self._address_token(self._outbox()[-1])
+        self.assertIsNone(
+            oidc_sso.confirm_address(self.request, person, token))
         self.assertEqual(person.email, 'new@example.com')
         self.assertIs(
             oidc_sso.find_person_by_email('new@example.com'), person)
@@ -1368,9 +1381,25 @@ class TestOidcSso(FunctionalTests):
     def test_another_ballot_does_not_stand_for_the_awaited_one(self):
         from novaideo import moderation_hold
 
+        class Votes(object):
+            def get_involved_collection(self, name):
+                return ['the process an elector votes in']
+
+        class Started(object):
+            execution_context = Votes()
+            ballots = ()
+
+        class Node(object):
+            def __init__(self, sub_processes=()):
+                self.sub_processes = list(sub_processes)
+
         class Ballot(object):
-            def __init__(self, id):
+            """A ballot process, as far as it is read here: its
+            nodes, one of which carries what was started."""
+            def __init__(self, id, started=True):
                 self.id = id
+                self.nodes = [
+                    Node(), Node([Started()] if started else [])]
 
         class Content(object):
             __parent__ = object()
@@ -1383,6 +1412,11 @@ class TestOidcSso(FunctionalTests):
         self.assertTrue(moderation_hold.still_waiting(content, 'report'))
         content.ballot_processes = [Ballot('contentreportdecision')]
         self.assertFalse(moderation_hold.still_waiting(content, 'report'))
+        # ... and so it does behind the shell of that ballot, which
+        # an interrupted start left without anything to vote in
+        content.ballot_processes = [
+            Ballot('contentreportdecision', started=False)]
+        self.assertTrue(moderation_hold.still_waiting(content, 'report'))
         content.ballot_processes = []
         content.state = ['published']
         self.assertFalse(moderation_hold.still_waiting(content, 'report'))
@@ -1591,8 +1625,8 @@ class TestOidcSso(FunctionalTests):
     def _engine(self, fails_at, error=RuntimeError):
         """The voting engine fails while a ballot is built: before
         anything (``'process'``), once the ballot box is there
-        (``'box'``), or once the electors can vote, when they are
-        told (``'electors'``)."""
+        (``'box'``), once the electors can vote, when they are told
+        (``'electors'``), or once they were (``'told'``)."""
         from novaideo.content.ballot import Ballot
         from novaideo.content.processes import content_ballot_management
         from novaideo.content.processes.content_ballot_management import (
@@ -1609,6 +1643,16 @@ class TestOidcSso(FunctionalTests):
             run_ballot(ballot, context)
             boom()
 
+        def failing(method):
+            if fails_at != 'told':
+                return boom
+
+            def told_then_boom(*args, **kw):
+                method(*args, **kw)
+                boom()
+
+            return told_then_boom
+
         if fails_at == 'process':
             content_ballot_management.start_ballot_proc = boom
         elif fails_at == 'box':
@@ -1618,8 +1662,8 @@ class TestOidcSso(FunctionalTests):
             for cls in _all_subclasses(ballot_behaviors.StartBallot):
                 if 'start' in cls.__dict__:
                     subclasses[cls] = cls.__dict__['start']
-                    cls.start = boom
-            ballot_behaviors.StartBallot.start = boom
+                    cls.start = failing(subclasses[cls])
+            ballot_behaviors.StartBallot.start = failing(start)
         try:
             yield
         finally:
@@ -1817,6 +1861,67 @@ class TestOidcSso(FunctionalTests):
             user=elector, role=('LocalModerator', idea),
             ignore_superiors=True))
 
+    @contextlib.contextmanager
+    def _push_service(self):
+        """Push notifications switched on, the service replaced by
+        the list of what it receives."""
+        from novaideo.utilities import alerts_utility
+        received = []
+
+        class Service(object):
+            @staticmethod
+            def post(url, headers=None, data=None, timeout=None):
+                received.append(json.loads(data))
+
+        requests = alerts_utility.requests
+        alerts_utility.requests = Service
+        self.root.activate_push_notification = True
+        self.root.app_id = 'app'
+        self.root.app_key = 'key'
+        try:
+            yield received
+        finally:
+            alerts_utility.requests = requests
+
+    def test_a_notification_waits_for_the_commit(self):
+        """A push notification left at once, where a mail waits for
+        the transaction: the elector drawn by a request that lost a
+        race was called to a ballot they have no seat in."""
+        self._moderated()
+        _, elector = self._sign_in('push-c@example.com', self.COOPERATOR)
+        elector.notification_ids = PersistentList(['device of the elector'])
+        self._sign_in('push-a@example.com', self.COOPERATOR)
+        idea = self._create_draft('Pushed')
+        with self._push_service() as received:
+            transaction.commit()
+            # the ballot is started and its electors are told... by
+            # a request that is then thrown away
+            self._submit(idea)
+            self.assertEqual(len(idea.ballot_processes), 1)
+            self.assertEqual(received, [])
+            self._lose_the_request()
+            transaction.commit()
+            self.assertEqual(received, [])
+            # a start that fails once the electors were told is
+            # taken back: what was to tell them is taken back too
+            with self._engine('told'):
+                self._submit(idea)
+            self.assertEqual(list(idea.state), ['submitted'])
+            self.assertEqual(len(idea.ballot_processes), 0)
+            transaction.commit()
+            self.assertEqual(received, [])
+            # the file is taken up and its ballot recorded: told, once
+            self._sign_in('push-c@example.com', self.COOPERATOR)
+            self.assertEqual(len(idea.ballot_processes), 1)
+            self.assertEqual(received, [])
+            transaction.commit()
+            self.assertEqual(
+                [notification.get('include_player_ids')
+                 for notification in received],
+                [['device of the elector']])
+            transaction.commit()
+            self.assertEqual(len(received), 1)
+
     def test_a_failed_start_keeps_the_other_ballots_as_they_are(self):
         from novaideo.content.processes.content_ballot_management import (
             start_ballot, BallotNotStarted)
@@ -2011,6 +2116,167 @@ class TestOidcSso(FunctionalTests):
         self._lose_the_request()
         self.assertEqual(moderation_hold.held(self.root), [])
 
+    def _shell(self, content, process_id, electors, **attributes):
+        """What a start interrupted half way left on ``content``
+        when a ballot was written in three instalments: its process,
+        its electors and their role — and no ballot box."""
+        from novaideo.content.processes.content_ballot_management import (
+            start_ballot_proc)
+        for elector in electors:
+            grant_roles(user=elector, roles=(('LocalModerator', content),))
+        shell = start_ballot_proc(content, process_id)
+        shell.execution_context.add_involved_collection(
+            'electors', electors)
+        content.addtoproperty('ballot_processes', shell)
+        for name, value in attributes.items():
+            setattr(shell, name, value)
+        return shell
+
+    def _moderator_of(self, person, content):
+        return has_role(user=person, role=('LocalModerator', content),
+                        ignore_superiors=True)
+
+    def test_a_ballot_nobody_can_vote_in_is_not_a_ballot(self):
+        """A ballot process without a ballot box (a start interrupted
+        before ballots were started in one transaction) counted as
+        the ballot of its file: the file left the queue, and nobody
+        was ever asked."""
+        from dace.util import find_service as find_dace_service
+        from substanced.util import get_oid
+        from novaideo import moderation_hold
+        from novaideo.content.processes.content_ballot_management import (
+            ballot_is_void)
+        self._moderated()
+        _, author = self._sign_in('void-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Interrupted')
+        entry = ('idea', get_oid(idea))
+        self.assertEqual(moderation_hold.held(self.root), [entry])
+        # the elector of the interrupted start has left since
+        _, gone = self._sign_in('void-g@example.com', self.ORDINARY)
+        shell = self._shell(idea, 'ideamoderation', [gone])
+        runtime = find_dace_service('runtime')
+        self.assertIn(shell, runtime.processes)
+        self.assertTrue(ballot_is_void(shell))
+        self.assertFalse(moderation_hold.has_ballot(idea, 'idea'))
+        self.assertTrue(moderation_hold.still_waiting(idea, 'idea'))
+        # a member who only reads signs in: the file still waits
+        self._sign_in('void-r@example.com', self.ORDINARY)
+        self.assertEqual(moderation_hold.held(self.root), [entry])
+        self.assertEqual(list(idea.ballot_processes), [shell])
+        # what cannot be read is not void: nothing is removed
+        from novaideo.content.processes import content_ballot_management
+        read = content_ballot_management.ballot_sub_processes
+
+        def unreadable(ballot_proc):
+            raise RuntimeError('the storage does not answer')
+
+        content_ballot_management.ballot_sub_processes = unreadable
+        try:
+            self.assertRaises(RuntimeError, ballot_is_void, shell)
+            response, _ = self._sign_in(
+                'void-c@example.com', self.COOPERATOR)
+        finally:
+            content_ballot_management.ballot_sub_processes = read
+        self.assertEqual(response.location, 'http://example.com/after')
+        self.assertEqual(moderation_hold.held(self.root), [entry])
+        self.assertEqual(list(idea.ballot_processes), [shell])
+        self.assertTrue(self._moderator_of(gone, idea))
+        # a Cooperator signs in: the shell goes, with the role it
+        # gave, and the file gets a ballot in which one can vote
+        _, elector = self._sign_in('void-c@example.com', self.COOPERATOR)
+        self.assertEqual(moderation_hold.held(self.root), [])
+        ballots = list(idea.ballot_processes)
+        self.assertEqual(len(ballots), 1)
+        self.assertIsNot(ballots[0], shell)
+        self.assertNotIn(shell, runtime.processes)
+        self.assertFalse(ballot_is_void(ballots[0]))
+        self.assertEqual(len(idea.ballots), 1)
+        self.assertEqual(list(idea.ballots[0].report.electors), [elector])
+        self.assertFalse(self._moderator_of(gone, idea))
+        self.assertTrue(self._moderator_of(elector, idea))
+
+    def test_a_ballot_is_never_taken_for_a_shell(self):
+        """Removing is for what holds nothing: a ballot in which one
+        can vote, or in which one did, is left alone whatever else is
+        missing around it."""
+        from dace.util import find_service as find_dace_service
+        from novaideo import moderation_hold
+        from novaideo.content.ballot import ReferendumVote
+        from novaideo.content.processes.content_ballot_management import (
+            ballot_is_void, ballot_sub_processes)
+        self._moderated()
+        _, elector = self._sign_in('live-c@example.com', self.COOPERATOR)
+        self._sign_in('live-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Under vote')
+        ballot_proc = idea.ballot_processes[0]
+        sub_process = ballot_sub_processes(ballot_proc)[0]
+        box = sub_process.ballots[0]
+        votes = sub_process.execution_context.get_involved_collection(
+            'vote_processes')
+        self.assertEqual(len(votes), 1)
+        # under way, nobody has voted yet
+        self.assertFalse(ballot_is_void(ballot_proc))
+        self.assertEqual(moderation_hold.clear_shells(idea, 'idea'), 0)
+        # the list of its vote processes was never written, the
+        # engine holds the process all the same: one can vote
+        sub_process.execution_context.remove_collection(
+            'vote_processes', votes)
+        self.assertFalse(sub_process.execution_context.
+                         get_involved_collection('vote_processes'))
+        self.assertFalse(ballot_is_void(ballot_proc))
+        # everybody voted and the vote process is gone: one did vote
+        runtime = find_dace_service('runtime')
+        for process in votes:
+            runtime.delfromproperty('processes', process)
+        box.ballot_box.addtoproperty('votes', ReferendumVote(True))
+        self.assertFalse(ballot_is_void(ballot_proc))
+        box.ballot_box.delfromproperty('votes', box.ballot_box.votes[0])
+        box.report.addtoproperty('voters', elector)
+        self.assertFalse(ballot_is_void(ballot_proc))
+        self.assertEqual(moderation_hold.clear_shells(idea, 'idea'), 0)
+        self.assertEqual(list(idea.ballot_processes), [ballot_proc])
+        # no vote process, no vote, no voter: a box nobody can put
+        # anything in goes with its shell
+        box.report.delfromproperty('voters', elector)
+        self.assertTrue(ballot_is_void(ballot_proc))
+        self.assertEqual(moderation_hold.clear_shells(idea, 'idea'), 1)
+        self.assertEqual(list(idea.ballot_processes), [])
+        self.assertEqual(list(idea.ballots), [])
+        self.assertFalse(self._moderator_of(elector, idea))
+
+    def test_a_stranded_file_is_put_back_in_the_queue(self):
+        from substanced.util import get_oid
+        from novaideo import moderation_hold
+        self._moderated()
+        _, author = self._sign_in('lost-a@example.com', self.COOPERATOR)
+        waiting = self._submit_idea('Waits in the queue')
+        lost = self._submit_idea('Left the queue')
+        # what the shell did before it was told from a ballot
+        self._shell(lost, 'ideamoderation', [])
+        self.root.moderation_held.remove(('idea', get_oid(lost)))
+        draft = self._create_draft('Not submitted')
+        self.assertEqual(
+            moderation_hold.stranded(self.root), [('idea', lost)])
+        self.assertEqual(moderation_hold.requeue_stranded(self.root), 1)
+        self.assertEqual(
+            sorted(moderation_hold.held(self.root)),
+            sorted([('idea', get_oid(waiting)), ('idea', get_oid(lost))]))
+        self.assertEqual(moderation_hold.requeue_stranded(self.root), 0)
+        self.assertEqual(list(draft.state), ['to work'])
+        # both get their ballot at the next sign-in of a Cooperator
+        self._sign_in('lost-c@example.com', self.COOPERATOR)
+        self.assertEqual(moderation_hold.held(self.root), [])
+        for idea in (waiting, lost):
+            self.assertEqual(len(idea.ballot_processes), 1)
+            self.assertEqual(len(idea.ballots), 1)
+        self.assertEqual(moderation_hold.stranded(self.root), [])
+        # a site that does not hold decides by default: nothing to do
+        settings = self.request.registry.settings
+        for key in list(settings):
+            if key.startswith(oidc_sso.SETTINGS_PREFIX):
+                del settings[key]
+        self.assertEqual(moderation_hold.stranded(self.root), [])
+
     def _participate(self, proposal):
         self.request.invalidate_cache = True
         return getAllBusinessAction(
@@ -2077,6 +2343,57 @@ class TestOidcSso(FunctionalTests):
         self.assertEqual(len(ballots), 1)
         self.assertIs(ballots[0].participant, mask)
         self.assertFalse(self._participate(proposal))
+
+    def test_an_application_stuck_behind_a_shell_can_be_made_again(self):
+        """An admission ballot that never got its ballot box named
+        the applicant as being voted on, for ever; and at the cap of
+        the groups a member may join, the application left on the
+        list counted against itself."""
+        from novaideo.content.processes.content_ballot_management import (
+            ballot_is_void)
+        from novaideo.content.processes.proposal_management.behaviors \
+            import participation_under_vote
+        self._configure(**self.LEVELS)
+        self.request.moderate_proposals = False
+        self.root.working_group_composition_control = True
+        _, chief = self._sign_in('sh-chief@example.com', self.COOPERATOR)
+        grant_roles(chief, roles=('SiteAdmin',))
+        proposal = self._publish_own_proposal('A group behind a shell')
+        group = proposal.working_group
+        _, candidate = self._sign_in('sh-new@example.com', self.COOPERATOR)
+        # what the interrupted start left: the applicant on the list,
+        # an admission ballot nobody can vote in
+        group.addtoproperty('wating_list_participation', candidate)
+        shell = self._shell(proposal, 'proposalparticipation', [chief],
+                            participant=candidate)
+        self.assertTrue(ballot_is_void(shell))
+        self.assertFalse(participation_under_vote(proposal, candidate))
+        # at the cap: this very application is the only one counted
+        self.root.participations_maxi = 1
+        self.assertEqual(list(candidate.wg_participations), [group])
+        actions = self._participate(proposal)
+        self.assertTrue(actions, 'the candidate is stuck behind the shell')
+        actions[0].execute(proposal, self.request, {})
+        ballots = [b for b in proposal.ballot_processes
+                   if b.id == 'proposalparticipation']
+        self.assertEqual(len(ballots), 1)
+        self.assertIsNot(ballots[0], shell)
+        self.assertFalse(ballot_is_void(ballots[0]))
+        self.assertIs(ballots[0].participant, candidate)
+        self.assertEqual(list(group.wating_list_participation), [candidate])
+        self.assertTrue(self._moderator_of(chief, proposal))
+        # under vote for good this time: nothing to apply for
+        self.assertTrue(participation_under_vote(proposal, candidate))
+        self.assertFalse(self._participate(proposal))
+        # an application to another group does count
+        self.root.participations_maxi = 5
+        self.request.user = chief
+        other = self._publish_own_proposal('Another group')
+        self.request.user = candidate
+        self.root.participations_maxi = 1
+        self.assertFalse(self._participate(other))
+        self.root.participations_maxi = 2
+        self.assertTrue(self._participate(other))
 
     def test_an_exclusion_nobody_can_vote_is_not_opened(self):
         from novaideo.content.processes.proposal_management.behaviors \
@@ -2812,8 +3129,11 @@ class TestOidcSso(FunctionalTests):
             self.root, 'sub-at-the-coop@example.com'), legacy)
         self.assertEqual(len(users), count)
         self.assertIs(legacy.oidc_sso_participant, True)
-        # the address follows the provider's, which vouches for it
-        self.assertEqual(legacy.email, 'at-the-coop@example.com')
+        # the address of here is kept: the one the provider vouches
+        # for waits until the holder has shown they read it
+        self.assertEqual(legacy.email, 'legacy@example.com')
+        self.assertEqual(oidc_sso.pending_address(legacy)['address'],
+                         'at-the-coop@example.com')
         # the keys of before open nothing any more
         self.assertFalse(legacy.check_password('adapass'))
         self.assertIsNone(legacy.api_token)
@@ -2823,8 +3143,11 @@ class TestOidcSso(FunctionalTests):
         # what allowed the link is spent
         self.assertNotIn(oidc_sso.SESSION_LINK, self.request.session)
         # from now on the member signs in through the SSO
-        _, again = self._sign_in('at-the-coop@example.com', self.COOPERATOR)
-        self.assertIs(again, legacy)
+        response, _ = self._sign_in(
+            'at-the-coop@example.com', self.COOPERATOR)
+        self.assertNotIn('@@login', response.location)
+        self.assertEqual(len(users), count)
+        self.assertTrue(oidc_sso.opened_through_sso(self.request, legacy))
 
     def test_a_link_attaches_what_was_asked_and_nothing_else(self):
         self._configure(adopt_by_email='false')
@@ -2927,10 +3250,13 @@ class TestOidcSso(FunctionalTests):
         self._configure(adopt_by_email='false')
         legacy = self._make_member('legacy@example.com', 'legacy')
         self._make_member('taken@example.com', 'taken')
-        # not verified: linked, the address of here kept
+        sent = len(self._outbox())
+        # not verified: linked, the address of here kept, and nothing
+        # is even asked of the address the provider names
         self._link(legacy, 'unverified@example.com', verified=False)
         self.assertTrue(oidc_sso.is_sso_account(legacy))
         self.assertEqual(legacy.email, 'legacy@example.com')
+        self.assertIsNone(oidc_sso.pending_address(legacy))
         # carried by another account here: kept too
         self._prime_session()
         self._wire_provider(self._claims(
@@ -2938,6 +3264,8 @@ class TestOidcSso(FunctionalTests):
             email_verified=True))
         self.assertNotIn('@@login', self._callback().location)
         self.assertEqual(legacy.email, 'legacy@example.com')
+        self.assertIsNone(oidc_sso.pending_address(legacy))
+        self.assertEqual(len(self._outbox()), sent)
 
     def test_adoption_changes_the_keys_of_the_account(self):
         # where adoption on the address is switched on
@@ -3077,6 +3405,667 @@ class TestOidcSso(FunctionalTests):
         local = self._make_member('door3@example.com')
         self.assertIsNone(oidc_sso.recheck_session(
             self._event(local, opened=False)))
+
+    @contextlib.contextmanager
+    def _clock(self, now):
+        """The authentication cookies are dated ``now``."""
+        from pyramid import authentication
+
+        class Clock(object):
+            @staticmethod
+            def time():
+                return now
+
+        time_mod = authentication.time_mod
+        authentication.time_mod = Clock
+        try:
+            yield
+        finally:
+            authentication.time_mod = time_mod
+
+    def _browser(self, person, signed_in_at):
+        """A request from a browser in which ``person`` signed in at
+        that moment: it carries the authentication cookie of then."""
+        from pyramid.interfaces import IAuthenticationPolicy
+        from pyramid.request import Request
+        from substanced.util import get_oid
+        policy = self.request.registry.getUtility(IAuthenticationPolicy)
+        blank = Request.blank('/')
+        blank.registry = self.request.registry
+        with self._clock(signed_in_at):
+            cookie = policy.remember(blank, get_oid(person))[0][1]
+        request = Request.blank(
+            '/', headers={'Cookie': cookie.split(';', 1)[0]})
+        request.registry = self.request.registry
+        request.context = self.root
+        return policy, request
+
+    def test_detaching_an_account_closes_its_sessions(self):
+        """Detaching erased the token and the password, and left the
+        browser sessions: the cookie of a session names the account,
+        which keeps its identifier — still signed in while detached,
+        and taken for a session of the new binding afterwards."""
+        from substanced.util import get_oid
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('detach@example.com', self.COOPERATOR)
+        oid = get_oid(person)
+        now = time.time()
+        # a browser where the account was signed in an hour ago
+        mark = self.request.session[oidc_sso.SESSION_ACCOUNT]
+        self.assertTrue(mark.startswith(str(oid) + ':'))
+        policy, before = self._browser(person, now - 3600)
+        self.assertEqual(policy.authenticated_userid(before), oid)
+        self.assertFalse(oidc_sso.session_closed(person, before))
+        oidc_sso.unbind_subject(self.root, person)
+        self.assertIsNone(person.oidc_sso_binding)
+        # its cookie names nobody any more: on a new request ...
+        policy, before = self._browser(person, now - 3600)
+        self.assertTrue(oidc_sso.session_closed(person, before))
+        self.assertIsNone(policy.authenticated_userid(before))
+        self.assertNotIn(oid, policy.effective_principals(before))
+        # ... nor would it be renewed on the way
+        self.assertTrue(before._authtkt_reissue_revoked)
+        # the cookie of the very second of the detachment neither
+        policy, same = self._browser(
+            person, person.oidc_sso_sessions_closed_at)
+        self.assertIsNone(policy.authenticated_userid(same))
+        # the holder asks for a password and signs in: a session of
+        # after the detachment is theirs
+        policy, after = self._browser(person, now + 60)
+        self.assertEqual(policy.authenticated_userid(after), oid)
+        self.assertIn(oid, policy.effective_principals(after))
+        # an account that was never detached is not concerned
+        other = self._make_member('never@example.com')
+        policy, plain = self._browser(other, now - 3600)
+        self.assertEqual(policy.authenticated_userid(plain), get_oid(other))
+        # they link the account to the identity they have now: the
+        # mark of the earlier binding is not a mark of this one
+        _, response = self._link(
+            person, 'detach@example.com', sub='sub-of-now',
+            groups=self.COOPERATOR)
+        self.assertNotIn('@@login', response.location)
+        self.assertEqual(person.oidc_sso_sub, 'sub-of-now')
+        fresh = self.request.session[oidc_sso.SESSION_ACCOUNT]
+        self.assertNotEqual(fresh, mark)
+        self.assertTrue(oidc_sso.opened_through_sso(self.request, person))
+        event = self._event(person)
+        self.assertIsNone(oidc_sso.recheck_session(event))
+        for stale in (mark, str(oid), str(oid) + ':', ''):
+            self.request.session[oidc_sso.SESSION_ACCOUNT] = stale
+            self.assertFalse(
+                oidc_sso.opened_through_sso(self.request, person), stale)
+            with self.assertRaises(HTTPFound) as raised:
+                oidc_sso.recheck_session(event)
+            self.assertIn('/oidcsso/login', raised.exception.location)
+        # the cookies of before the detachment stay closed, bound again
+        policy, before = self._browser(person, now - 3600)
+        self.assertIsNone(policy.authenticated_userid(before))
+        # the connector taken off, they are no more believed
+        settings = self.request.registry.settings
+        for key in list(settings):
+            if key.startswith(oidc_sso.SETTINGS_PREFIX):
+                del settings[key]
+        policy, before = self._browser(person, now - 3600)
+        self.assertIsNone(policy.authenticated_userid(before))
+
+    def test_a_closed_session_is_not_renewed(self):
+        """Where the authentication cookie has a lifetime
+        (``novaideo.auth_timeout``) it is renewed when it is used: a
+        cookie closed by a detachment must not come back dated of
+        now."""
+        from pyramid.interfaces import IAuthenticationPolicy
+        from pyramid.response import Response
+        from substanced.util import get_oid
+        from novaideo.sessions import SignedInPolicy
+        registry = self.request.registry
+        usual = registry.getUtility(IAuthenticationPolicy)
+        registry.registerUtility(SignedInPolicy(
+            's' * 40, callback=oidc_sso.session_groups,
+            timeout=36000, reissue_time=3600), IAuthenticationPolicy)
+
+        def renewed(request):
+            response = Response()
+            request._process_response_callbacks(response)
+            return any(value.startswith('auth_tkt=') for value in
+                       response.headers.getall('Set-Cookie'))
+
+        try:
+            self._configure(**self.LEVELS)
+            _, person = self._sign_in('renew@example.com', self.COOPERATOR)
+            oid = get_oid(person)
+            now = time.time()
+            policy, request = self._browser(person, now - 7200)
+            self.assertEqual(policy.authenticated_userid(request), oid)
+            self.assertTrue(renewed(request))
+            oidc_sso.unbind_subject(self.root, person)
+            policy, request = self._browser(person, now - 7200)
+            self.assertIsNone(policy.authenticated_userid(request))
+            self.assertFalse(renewed(request))
+            # one issued since is, as any other
+            policy, request = self._browser(person, now + 60)
+            self.assertEqual(policy.authenticated_userid(request), oid)
+        finally:
+            registry.registerUtility(usual, IAuthenticationPolicy)
+
+    def test_a_cookie_written_again_stays_closed(self):
+        """A cookie that has a lifetime is written again while it is
+        used, dated of then. A request under way when an account is
+        detached — it read the account as it was — brings back a
+        cookie dated of AFTER the detachment: the date of a cookie
+        says nothing, the moment its browser signed in does, and a
+        renewal carries it over."""
+        from pyramid.authentication import AuthTktAuthenticationPolicy
+        from pyramid.request import Request
+        from substanced.util import get_oid
+        from novaideo.sessions import SignedInPolicy, signed_in_at
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('again@example.com', self.COOPERATOR)
+        oid = get_oid(person)
+        now = int(time.time())
+        policy, before = self._browser(person, now - 7200)
+        self.assertIsInstance(policy, SignedInPolicy)
+        identity = policy.cookie.identify(before)
+        self.assertEqual(signed_in_at(identity['tokens']), now - 7200)
+
+        def browser(cookie):
+            request = Request.blank(
+                '/', headers={'Cookie': cookie.split(';', 1)[0]})
+            request.registry = self.request.registry
+            request.context = self.root
+            return request
+
+        def written_again(at):
+            """What Pyramid does when it renews a ticket: the same
+            account, the same tokens, the date of now."""
+            with self._clock(at):
+                return browser(policy.cookie.remember(
+                    before, oid, tokens=identity['tokens'])[0][1])
+
+        oidc_sso.unbind_subject(self.root, person)
+        closed_at = person.oidc_sso_sessions_closed_at
+        late = written_again(closed_at + 30)
+        renewed = policy.cookie.identify(late)
+        # dated of after the closing, and signed in before it
+        self.assertGreater(renewed['timestamp'], closed_at)
+        self.assertEqual(signed_in_at(renewed['tokens']), now - 7200)
+        self.assertTrue(oidc_sso.session_closed(person, late))
+        self.assertIsNone(policy.authenticated_userid(late))
+        self.assertNotIn(oid, policy.effective_principals(late))
+        # a cookie that does not say since when was written before
+        # cookies did: before anything was closed
+        with self._clock(closed_at + 60):
+            silent = browser(AuthTktAuthenticationPolicy.remember(
+                policy, before, oid)[0][1])
+        self.assertIsNone(signed_in_at(
+            policy.cookie.identify(silent)['tokens']))
+        self.assertIsNone(policy.authenticated_userid(silent))
+        # ... which closes nothing for an account never detached
+        other = self._make_member('silent@example.com')
+        with self._clock(now - 7200):
+            silent = browser(AuthTktAuthenticationPolicy.remember(
+                policy, before, get_oid(other))[0][1])
+        self.assertEqual(
+            policy.authenticated_userid(silent), get_oid(other))
+        # a moment slipped in by whoever signs in is not kept: the
+        # sign-in is of now
+        with self._clock(closed_at + 90):
+            cookie = policy.remember(
+                before, oid, tokens=['since1', 'other'])[0][1]
+        tokens = policy.cookie.identify(browser(cookie))['tokens']
+        self.assertEqual(signed_in_at(tokens), closed_at + 90)
+        self.assertIn('other', tokens)
+        self.assertNotIn('since1', tokens)
+        self.assertEqual(
+            policy.authenticated_userid(browser(cookie)), oid)
+        # a context outside the site: nobody, and no error
+        stray = browser(cookie)
+        stray.context = object()
+        self.assertIsNone(policy.authenticated_userid(stray))
+
+    def test_a_binding_made_before_keeps_its_sessions(self):
+        """An account bound before bindings were numbered carries no
+        generation: its sessions are marked with the account alone,
+        and stay good until it is bound anew."""
+        from substanced.util import get_oid
+        self._configure(**self.LEVELS)
+        person = self._bound('early@example.com', 60)
+        person.oidc_sso_binding = None
+        self.request.session[oidc_sso.SESSION_ACCOUNT] = str(get_oid(person))
+        self.assertTrue(oidc_sso.opened_through_sso(self.request, person))
+        oidc_sso.bind_subject(self.root, person, 'sub-early-again')
+        self.assertFalse(oidc_sso.opened_through_sso(self.request, person))
+
+    # ------------------------------------ the address of a bound account
+
+    @contextlib.contextmanager
+    def _flashed(self):
+        """What the pages are given to show: ``(queue, markup)``."""
+        flashed = []
+
+        class Api(object):
+            def flash(self, message, queue='info'):
+                flashed.append((queue, message))
+
+        self.request.sdiapi = Api()
+        try:
+            yield flashed
+        finally:
+            del self.request.sdiapi
+
+    def _outbox(self):
+        from pyramid_mailer import get_mailer
+        return get_mailer(self.request).outbox
+
+    def _address_token(self, message):
+        """The token the link of a confirmation message carries."""
+        found = re.findall(
+            r'@@confirmaddress\?token=([A-Za-z0-9_-]+)', message.body)
+        self.assertEqual(len(found), 1, message.body)
+        return found[0]
+
+    def _moves(self, email, sub, verified=True, **extra):
+        """The member bound to ``sub`` signs in; the provider gives
+        ``email`` for them."""
+        self._prime_session()
+        self._wire_provider(self._claims(
+            email, sub=sub, email_verified=verified, **extra))
+        return self._callback()
+
+    def _aged(self, person, seconds):
+        """The last confirmation message left that much earlier."""
+        address, digest, sent_at, count = person.oidc_sso_pending_address
+        person.oidc_sso_pending_address = (
+            address, digest, sent_at - seconds, count)
+
+    def test_a_new_address_waits_for_its_holder(self):
+        """The provider vouched for an address, and the account took
+        it at once. But a directory can hold an address its member
+        never proved to read (AlirPunkto confirms a change by a
+        message to the address of BEFORE): that mailbox then got the
+        messages of the account and, where the account has a
+        password door, the links that recover it."""
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('old@example.com', self.COOPERATOR)
+        sub = person.oidc_sso_sub
+        outbox = self._outbox()
+        sent = len(outbox)
+        with self._flashed() as flashed:
+            response = self._moves(
+                'New@Example.com', sub, groups=self.COOPERATOR)
+        self.assertEqual(response.location, 'http://example.com/after')
+        # the account keeps its address
+        self.assertEqual(person.email, 'old@example.com')
+        self.assertIs(
+            oidc_sso.find_person_by_email('old@example.com'), person)
+        self.assertIsNone(oidc_sso.find_person_by_email('new@example.com'))
+        pending = oidc_sso.pending_address(person)
+        self.assertEqual(pending['address'], 'new@example.com')
+        self.assertEqual(pending['messages'], 1)
+        # one message, to the new address alone
+        self.assertEqual(len(outbox), sent + 1)
+        message = outbox[-1]
+        self.assertEqual(list(message.recipients), ['new@example.com'])
+        token = self._address_token(message)
+        # whoever reads that mailbox may be somebody else: the
+        # message names neither the account nor its holder
+        for private in ('old@example.com', 'Ada', person.__name__,
+                        str(oidc_sso.get_oid(person))):
+            self.assertNotIn(private, message.body + message.subject)
+        # what is read in the database confirms nothing
+        self.assertNotIn(token, repr(person.oidc_sso_pending_address))
+        # the member is told, with a link that is ours
+        self.assertEqual([queue for queue, text in flashed], ['info'])
+        self.assertIn('new@example.com', flashed[0][1])
+        self.assertIn('@@confirmaddress"', flashed[0][1])
+        # signing in again sends nothing more, and tells again
+        with self._flashed() as flashed:
+            self._moves('new@example.com', sub, groups=self.COOPERATOR)
+        self.assertEqual(len(outbox), sent + 1)
+        self.assertEqual([queue for queue, text in flashed], ['info'])
+        self.assertEqual(oidc_sso.pending_address(person), pending)
+        # a token that is not the one of the message confirms nothing
+        for wrong in ('', 'x' * 43, token[:-1], token + 'x', None, 7):
+            self.assertIs(
+                oidc_sso.confirm_address(self.request, person, wrong),
+                oidc_sso.ADDRESS_EXPIRED)
+            self.assertEqual(person.email, 'old@example.com')
+        # nor does the token on another account
+        other = self._bound('other@example.com', 60)
+        self.assertIsNotNone(
+            oidc_sso.confirm_address(self.request, other, token))
+        self.assertEqual(other.email, 'other@example.com')
+        # the holder presents it: they read that mailbox
+        self.assertIsNone(
+            oidc_sso.confirm_address(self.request, person, token))
+        self.assertEqual(person.email, 'new@example.com')
+        self.assertIsNone(oidc_sso.pending_address(person))
+        self.assertIs(
+            oidc_sso.find_person_by_email('new@example.com'), person)
+        # once
+        self.assertIsNotNone(
+            oidc_sso.confirm_address(self.request, person, token))
+        # and nothing waits at the next sign-in
+        with self._flashed() as flashed:
+            self._moves('new@example.com', sub, groups=self.COOPERATOR)
+        self.assertEqual((len(outbox), flashed), (sent + 1, []))
+
+    def test_a_confirmation_message_is_not_sent_for_ever(self):
+        """The mailbox may be a stranger's (an address mistyped at
+        the cooperative): it is written to when the member asks, a
+        few times, and a link does not stay good."""
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('limits@example.com', self.COOPERATOR)
+        sub = person.oidc_sso_sub
+        outbox = self._outbox()
+        self._moves('typo@example.com', sub, groups=self.COOPERATOR)
+        sent = len(outbox)
+        first = self._address_token(outbox[-1])
+
+        def ask():
+            return oidc_sso.send_address_confirmation(self.request, person)
+
+        # a moment later: not yet
+        self.assertEqual(ask(), 'wait')
+        self.assertEqual(len(outbox), sent)
+        self._aged(person, oidc_sso.ADDRESS_RESEND + 1)
+        self.assertEqual(ask(), 'sent')
+        self.assertEqual(len(outbox), sent + 1)
+        self.assertEqual(list(outbox[-1].recipients), ['typo@example.com'])
+        second = self._address_token(outbox[-1])
+        self.assertNotEqual(first, second)
+        # the link of the message before stopped working
+        self.assertFalse(oidc_sso.holds_address_token(person, first))
+        self.assertTrue(oidc_sso.holds_address_token(person, second))
+        # a link is good for two days
+        self._aged(person, oidc_sso.ADDRESS_TTL - 60)
+        self.assertTrue(oidc_sso.holds_address_token(person, second))
+        self._aged(person, 120)
+        self.assertFalse(oidc_sso.holds_address_token(person, second))
+        self.assertIs(
+            oidc_sso.confirm_address(self.request, person, second),
+            oidc_sso.ADDRESS_EXPIRED)
+        self.assertEqual(person.email, 'limits@example.com')
+        # ... and what waits still waits: another message can be asked
+        self.assertIsNotNone(oidc_sso.pending_address(person))
+        # a message dated in the future is not one to wait behind,
+        # nor one whose link works
+        self._aged(person, -3 * oidc_sso.ADDRESS_TTL)
+        self.assertFalse(oidc_sso.holds_address_token(person, second))
+        # five messages for one address, no more
+        while ask() == 'sent':
+            self._aged(person, oidc_sso.ADDRESS_RESEND + 1)
+        self.assertEqual(ask(), 'spent')
+        self.assertEqual(
+            len(outbox), sent + oidc_sso.ADDRESS_MESSAGES - 1)
+        self.assertEqual(oidc_sso.pending_address(person)['messages'],
+                         oidc_sso.ADDRESS_MESSAGES)
+        # signing in again does not start the count again
+        self._moves('typo@example.com', sub, groups=self.COOPERATOR)
+        self.assertEqual(ask(), 'spent')
+        self.assertEqual(
+            len(outbox), sent + oidc_sso.ADDRESS_MESSAGES - 1)
+        # the last link still works for its two days
+        last = self._address_token(outbox[-1])
+        self.assertTrue(oidc_sso.holds_address_token(person, last))
+        # nothing waits: nothing is sent
+        local = self._make_member('nothing-waits@example.com')
+        self.assertIsNone(
+            oidc_sso.send_address_confirmation(self.request, local))
+        # a record nobody can read is no record
+        for junk in ((), ('a@example.com',), 'text', 7,
+                     ('', 'digest', 0, 0), ('a@example.com', 'd', 'x', 0)):
+            local.oidc_sso_pending_address = junk
+            self.assertIsNone(oidc_sso.pending_address(local), junk)
+            self.assertFalse(oidc_sso.holds_address_token(local, 'd'))
+
+    def test_only_the_address_the_provider_gives_now_waits(self):
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('here@example.com', self.COOPERATOR)
+        sub = person.oidc_sso_sub
+        self._make_member('taken@example.com', 'taken')
+        outbox = self._outbox()
+        self._moves('first@example.com', sub, groups=self.COOPERATOR)
+        first = self._address_token(outbox[-1])
+        sent = len(outbox)
+        # the provider gives yet another one: that one waits, and the
+        # link sent to the first confirms nothing
+        self._moves('second@example.com', sub, groups=self.COOPERATOR)
+        self.assertEqual(len(outbox), sent + 1)
+        self.assertEqual(
+            list(outbox[-1].recipients), ['second@example.com'])
+        self.assertEqual(oidc_sso.pending_address(person)['address'],
+                         'second@example.com')
+        self.assertIsNotNone(
+            oidc_sso.confirm_address(self.request, person, first))
+        self.assertEqual(person.email, 'here@example.com')
+        # an address the provider does not vouch for, one that
+        # another account carries here, the address of the account
+        # itself: nothing waits any more
+        for email, verified in (('third@example.com', False),
+                                ('taken@example.com', True),
+                                ('here@example.com', True)):
+            self._moves('second@example.com', sub, groups=self.COOPERATOR)
+            self.assertIsNotNone(oidc_sso.pending_address(person))
+            token = self._address_token(outbox[-1])
+            self.assertTrue(oidc_sso.holds_address_token(person, token))
+            count = len(outbox)
+            with self._flashed() as flashed:
+                response = self._moves(
+                    email, sub, verified=verified, groups=self.COOPERATOR)
+            self.assertNotIn('@@login', response.location)
+            self.assertIsNone(oidc_sso.pending_address(person), email)
+            self.assertEqual(len(outbox), count, email)
+            self.assertEqual(flashed, [], email)
+            self.assertIsNotNone(
+                oidc_sso.confirm_address(self.request, person, token))
+            self.assertEqual(person.email, 'here@example.com')
+
+    def test_an_address_taken_meanwhile_is_not_confirmed(self):
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('mine@example.com', self.COOPERATOR)
+        self._moves('wanted@example.com', person.oidc_sso_sub,
+                    groups=self.COOPERATOR)
+        token = self._address_token(self._outbox()[-1])
+        self._make_member('Wanted@example.com', 'quicker')
+        self.assertIs(
+            oidc_sso.confirm_address(self.request, person, token),
+            oidc_sso.ADDRESS_TAKEN)
+        self.assertEqual(person.email, 'mine@example.com')
+        self.assertIsNone(oidc_sso.pending_address(person))
+
+    def test_the_address_is_confirmed_by_its_holder_signed_in(self):
+        """Reading the mailbox is not enough (its reader may be
+        somebody else), nor is being signed in, nor following a link:
+        the holder, signed in, is asked, and answers by a form."""
+        from novaideo.views.user_management.confirm_address import (
+            ConfirmAddressView)
+        self._configure(**self.LEVELS)
+        _, person = self._sign_in('page@example.com', self.COOPERATOR)
+        outbox = self._outbox()
+        self._moves('page-new@example.com', person.oidc_sso_sub,
+                    groups=self.COOPERATOR)
+        token = self._address_token(outbox[-1])
+        sent = len(outbox)
+        other = self._bound('page-other@example.com', 60)
+        home = self.request.resource_url(self.root, '')
+        csrf = self.request.session.get_csrf_token()
+        signed_in = self.request.user
+
+        def page(user, method='GET', **params):
+            self.request.user = user
+            self.request.method = method
+            self.request.GET.clear()
+            self.request.GET.update(params)
+            self.assertIs(self.request.POST, self.request.params)
+            try:
+                with self._flashed() as flashed:
+                    result = ConfirmAddressView(
+                        self.root, self.request).update()
+            finally:
+                self.request.method = 'GET'
+                self.request.GET.clear()
+                self.request.user = signed_in
+            queues = [queue for queue, text in flashed]
+            if isinstance(result, HTTPFound):
+                return result.location, queues
+            view = ConfirmAddressView(self.root, self.request)
+            return result['coordinates'][view.coordinates][0]['body'], queues
+
+        confirm = {'token': token, 'csrf_token': csrf, 'form.confirm': '1'}
+        # nobody signed in: sign in, come back
+        location, queues = page(None, token=token)
+        self.assertIn('@@login?came_from=', location)
+        location, queues = page(None, 'POST', **confirm)
+        self.assertIn('@@login?came_from=', location)
+        # another account: nothing waits for it, whatever it sends
+        self.assertEqual(page(other, token=token), (home, ['info']))
+        self.assertEqual(page(other, 'POST', **confirm), (home, ['info']))
+        self.assertEqual(other.email, 'page-other@example.com')
+        # the holder opens the link: a question, nothing done
+        body, queues = page(person, token=token)
+        self.assertEqual(queues, [])
+        self.assertIn('page-new@example.com', body)
+        self.assertIn('page@example.com', body)
+        self.assertIn('name="form.confirm"', body)
+        self.assertIn('value="%s"' % token, body)
+        self.assertIn('value="%s"' % csrf, body)
+        self.assertNotIn('form.resend', body)
+        # ... whatever the link carries
+        page(person, **confirm)
+        self.assertEqual(person.email, 'page@example.com')
+        # without the link, the page says what waits and offers
+        # another message
+        body, queues = page(person)
+        self.assertEqual(queues, [])
+        self.assertIn('page-new@example.com', body)
+        self.assertNotIn('form.confirm', body)
+        self.assertIn('name="form.resend"', body)
+        # a link that is not the one of the last message: told so
+        body, queues = page(person, token='x' * 43)
+        self.assertEqual(queues, ['warning'])
+        self.assertNotIn('form.confirm', body)
+        self.assertNotIn('x' * 43, body)
+        # a form this session was not given changes nothing
+        for forged in ({}, {'csrf_token': 'x' * 40}):
+            post = dict(confirm)
+            post.pop('csrf_token')
+            post.update(forged)
+            body, queues = page(person, 'POST', **post)
+            self.assertEqual(queues, ['danger'])
+            self.assertEqual(person.email, 'page@example.com')
+            self.assertIsNotNone(oidc_sso.pending_address(person))
+        # another message: not a moment after the one before
+        ask = {'csrf_token': csrf, 'form.resend': '1'}
+        self.assertEqual(page(person, 'POST', **ask)[1], ['warning'])
+        self.assertEqual(len(outbox), sent)
+        self._aged(person, oidc_sso.ADDRESS_RESEND + 1)
+        location, queues = page(person, 'POST', **ask)
+        self.assertEqual(queues, ['success'])
+        self.assertIn('@@confirmaddress', location)
+        self.assertNotIn('token', location)
+        self.assertEqual(len(outbox), sent + 1)
+        # its link replaced the one of before
+        location, queues = page(person, 'POST', **confirm)
+        self.assertEqual(queues, ['warning'])
+        self.assertEqual(person.email, 'page@example.com')
+        confirm['token'] = self._address_token(outbox[-1])
+        # the holder says so
+        location, queues = page(person, 'POST', **confirm)
+        self.assertEqual((location, queues), (home, ['success']))
+        self.assertEqual(person.email, 'page-new@example.com')
+        self.assertIsNone(oidc_sso.pending_address(person))
+        # once: the page has nothing more to say
+        self.assertEqual(page(person, 'POST', **confirm), (home, ['info']))
+        self.assertEqual(page(person, token=confirm['token']),
+                         (home, ['info']))
+        # no more message at the cap: the page says so, without a form
+        self._moves('page-typo@example.com', person.oidc_sso_sub,
+                    groups=self.COOPERATOR)
+        address, digest, sent_at, count = person.oidc_sso_pending_address
+        person.oidc_sso_pending_address = (
+            address, digest, sent_at, oidc_sso.ADDRESS_MESSAGES)
+        body, queues = page(person)
+        self.assertNotIn('form.resend', body)
+        self.assertNotIn('form.confirm', body)
+        self.assertEqual(page(person, 'POST', **ask)[1], ['warning'])
+
+    def test_the_address_of_a_bound_account_is_not_typed_in(self):
+        """The profile form wrote the address it was given: for an
+        account bound to the single sign-on, an address nobody proved
+        to read, beside the one the identity gives."""
+        from novaideo import form_guard
+        from novaideo.views.user_management.edit import EditView
+        self._configure(**self.LEVELS)
+        _, bound = self._sign_in('typed@example.com', self.COOPERATOR)
+        local = self._make_member('typed-local@example.com', 'local')
+
+        def typed(person, address):
+            self.request.user = person
+            view = EditView(person, self.request)
+            view.before_update()
+            schema = view.schema.bind(
+                request=self.request, context=person)
+            with form_guard.form_scope(EditView, person):
+                cstruct = schema.serialize(person)
+                schema.deserialize(dict(cstruct, email=address))
+            return [node.name for node in view.schema.children]
+
+        self.assertNotIn('email', typed(bound, 'typed-in@example.com'))
+        self.assertEqual(bound.email, 'typed@example.com')
+        self.assertIn('email', typed(local, 'typed-in@example.com'))
+        self.assertEqual(local.email, 'typed-in@example.com')
+        # the connector taken off, its accounts are local ones
+        settings = self.request.registry.settings
+        for key in list(settings):
+            if key.startswith(oidc_sso.SETTINGS_PREFIX):
+                del settings[key]
+        self.assertIn('email', typed(bound, 'typed-again@example.com'))
+        self.assertEqual(bound.email, 'typed-again@example.com')
+
+    def test_a_password_link_dies_with_what_it_opened(self):
+        """A link to choose a password never expires. Sent to the
+        mailbox the account had, or before the account changed hands,
+        it would still choose a password after the account was bound,
+        after its address changed, after it was detached."""
+        self._configure(adopt_by_email='false', **self.LEVELS)
+        principals = find_service(self.root, 'principals')
+        resets = principals['resets']
+        legacy = self._make_member('legacy@example.com', 'legacy')
+        bystander = self._make_member('bystander@example.com', 'bystander')
+        kept = principals.add_reset(bystander)
+        principals.add_reset(legacy)
+        principals.add_reset(legacy)
+        self.assertEqual(len(resets), 3)
+        # the account is bound to an identity
+        self._link(legacy, 'legacy@example.com', groups=self.COOPERATOR)
+        self.assertTrue(oidc_sso.is_sso_account(legacy))
+        self.assertEqual(list(resets.values()), [kept])
+        # its address changes
+        principals.add_reset(legacy)
+        self._moves('legacy-new@example.com', legacy.oidc_sso_sub,
+                    groups=self.COOPERATOR)
+        token = self._address_token(self._outbox()[-1])
+        # (an address that waits changed nothing yet)
+        self.assertEqual(len(resets), 2)
+        self.assertIsNone(
+            oidc_sso.confirm_address(self.request, legacy, token))
+        self.assertEqual(list(resets.values()), [kept])
+        # it is detached: and the address that waited for the
+        # identity it had waits no more
+        principals.add_reset(legacy)
+        self._moves('legacy-third@example.com', legacy.oidc_sso_sub,
+                    groups=self.COOPERATOR)
+        token = self._address_token(self._outbox()[-1])
+        oidc_sso.unbind_subject(self.root, legacy)
+        self.assertEqual(list(resets.values()), [kept])
+        self.assertIsNone(oidc_sso.pending_address(legacy))
+        self.assertIsNotNone(
+            oidc_sso.confirm_address(self.request, legacy, token))
+        self.assertEqual(legacy.email, 'legacy-new@example.com')
+        # bound again, nothing waits from the binding of before
+        legacy.oidc_sso_pending_address = ('stale@example.com', 'd', 0, 1)
+        oidc_sso.bind_subject(self.root, legacy, 'sub-anew')
+        self.assertIsNone(oidc_sso.pending_address(legacy))
 
     def test_without_the_connector_its_accounts_are_local_ones(self):
         self._configure(**self.LEVELS)

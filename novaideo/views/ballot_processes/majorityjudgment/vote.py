@@ -11,7 +11,8 @@ from bs4 import BeautifulSoup
 import json
 
 import html_diff_wrapper
-from dace.util import get_obj
+from substanced.util import get_oid
+
 from dace.objectofcollaboration.principal.util import get_current
 from dace.processinstance.core import DEFAULTMAPPING_ACTIONS_VIEWS
 from pontus.form import FormView
@@ -19,7 +20,7 @@ from pontus.view_operation import MultipleView
 from pontus.view import BasicView
 from pontus.schema import omit, Schema
 from pontus.widget import RadioChoiceWidget
-from pontus.file import OBJECT_OID
+from pontus.file import OBJECT_OID, OBJECT_DATA
 from pontus.default_behavior import Cancel
 
 from novaideo.content.processes.ballot_processes.majorityjudgment.behaviors import (
@@ -164,6 +165,27 @@ class CandidatesSchema(Schema):
         )
 
 
+def candidates_validator(subjects):
+    """What comes back is a judgment on candidates of THIS ballot,
+    each once: the form names its candidates by a reference, and a
+    reference names any object of the site."""
+    oids = set(get_oid(subject, None) for subject in subjects)
+
+    def validator(node, value):
+        seen = set()
+        for candidate in value or ():
+            oid = get_oid(candidate.get(OBJECT_DATA, None), None) \
+                if hasattr(candidate, 'get') else None
+            if oid is None or oid not in oids or oid in seen:
+                raise colander.Invalid(node, _(
+                    'This form is no longer valid. Reload the page '
+                    'and try again.'))
+
+            seen.add(oid)
+
+    return validator
+
+
 class VoteFormView(FormView):
     title = _('Vote')
     name = 'voteform'
@@ -171,6 +193,14 @@ class VoteFormView(FormView):
     behaviors = [Vote]
     validate_behaviors = False
     schema = CandidatesSchema()
+
+    def ballot_subjects(self):
+        """The candidates of the ballot, as the site holds them."""
+        try:
+            vote_action = list(self.behaviors_instances.values())[0]
+            return list(vote_action.process.ballot.report.subjects)
+        except Exception:
+            return []
 
     def before_update(self):
         ballot_report = None
@@ -181,9 +211,16 @@ class VoteFormView(FormView):
             return
 
         judgments_widget = judgments_choice(ballot_report)
-        judgment_nd = self.schema.get('candidates').children[0].get('judgment')
+        candidates_nd = self.schema.get('candidates')
+        judgment_nd = candidates_nd.children[0].get('judgment')
         judgment_nd.widget = judgments_widget
-        self.schema.get('candidates').children[0].editable = False
+        # a judgment of the ballot, not any word: an unknown one
+        # could not be counted
+        judgment_nd.validator = colander.OneOf(
+            list(ballot_report.ballottype.judgments))
+        candidates_nd.validator = candidates_validator(
+            ballot_report.subjects)
+        candidates_nd.children[0].editable = False
         self.schema.view = self
         self.action = self.request.resource_url(
             self.context, 'novaideoapi',
@@ -204,18 +241,57 @@ class VoteFormView(FormView):
         self.subjects = ballot_report.subjects
         return {'candidates': ballot_report.subjects}
 
+    def candidate(self, reference):
+        """The candidate of the ballot a part of the form is about
+        (or None), and all of them.
+
+        The form is rendered from what the browser sent when it is
+        refused: a form that is not valid is shown again with the
+        values it was posted with, and the reference of a candidate
+        is then whatever the sender wrote. So a reference only
+        CHOOSES among the candidates the site holds for this ballot:
+        it is never looked up among the objects of the site.
+        """
+        subjects = self.ballot_subjects()
+        try:
+            oid = oid_of(reference)
+        except Exception:
+            return None, subjects
+
+        for subject in subjects:
+            if get_oid(subject, None) == oid:
+                return subject, subjects
+
+        return None, subjects
+
     def get_description(self, field, cstruct):
         description_template = 'novaideo:views/amendment_management/templates/description_amendments.pt'
+        nothing = '<div class="has-error"></div>'
+        try:
+            reference = cstruct[OBJECT_OID]
+        except Exception:
+            reference = None
+
+        if not reference or reference == 'None':
+            # the empty item a sequence keeps as a model
+            return nothing
+
         current_user = get_current()
         try:
-            # the reference is sealed in the form (novaideo.form_guard)
-            subject = get_obj(oid_of(cstruct[OBJECT_OID]))
+            subject, subjects = self.candidate(reference)
+            if subject is None:
+                log.warning(
+                    'vote: a returned form names something that is '
+                    'not a candidate of its ballot, nothing is shown '
+                    'for it (%s)', getattr(self.request, 'path', ''))
+                return nothing
+
             values = {'amendment': subject,
                       'is_proposal': False,
                       'current_user': current_user,
                       'field': field}
             if isinstance(subject, Proposal):
-                amendments = [a.text for a in self.subjects
+                amendments = [a.text for a in subjects
                               if not isinstance(a, Proposal)]
                 values['text'] = get_trimed_proposal_text(
                     subject.text, amendments)
@@ -229,7 +305,7 @@ class VoteFormView(FormView):
             return body
         except Exception as e:
             log.exception(e)
-            return '<dic class="has-error"></div>'
+            return nothing
 
 
 @view_config(

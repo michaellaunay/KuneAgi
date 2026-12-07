@@ -12915,3 +12915,101 @@ msgstr "Ce formulaire n'est plus valide. Rechargez la page et réessayez."
 #: novaideo/views/user_management/templates/display_api_token.pt
 msgid "This account has an API token. Only its holder can read it."
 msgstr "Ce compte a un jeton d'API. Seul son titulaire peut le lire."
+
+#: novaideo/oidc_sso.py
+msgid "${site}: confirm your e-mail address"
+msgstr "${site} : confirmez votre adresse électronique"
+
+#: novaideo/oidc_sso.py
+msgid ""
+"Hello,\n"
+"\n"
+"This address was given as the new e-mail address of an account on ${site}.\n"
+"\n"
+"If it is yours, sign in on ${site}, then open this link to confirm it:\n"
+"\n"
+"${url}\n"
+"\n"
+"The link works for two days, once, and only while you are signed in to that account. Until then the address of the account does not change.\n"
+"\n"
+"If you asked for nothing, ignore this message: nothing changes.\n"
+"\n"
+"${site}"
+msgstr ""
+"Bonjour,\n"
+"\n"
+"Cette adresse a été indiquée comme nouvelle adresse électronique d'un compte sur ${site}.\n"
+"\n"
+"Si c'est la vôtre, connectez-vous sur ${site}, puis ouvrez ce lien pour la confirmer :\n"
+"\n"
+"${url}\n"
+"\n"
+"Le lien fonctionne pendant deux jours, une seule fois, et seulement pendant que vous êtes connecté à ce compte. D'ici là, l'adresse du compte ne change pas.\n"
+"\n"
+"Si vous n'avez rien demandé, ignorez ce message : rien ne change.\n"
+"\n"
+"${site}"
+
+#: novaideo/oidc_sso.py
+msgid "This confirmation link is no longer valid: only the link of the most recent message works, for two days."
+msgstr "Ce lien de confirmation n'est plus valide : seul le lien du message le plus récent fonctionne, pendant deux jours."
+
+#: novaideo/oidc_sso.py
+msgid "This address now belongs to another account here: the address of your account was not changed."
+msgstr "Cette adresse appartient désormais à un autre compte ici : l'adresse de votre compte n'a pas été modifiée."
+
+#: novaideo/oidc_sso.py
+msgid "Your address at ${provider} is now ${address}. It becomes the address of your account here once you have confirmed it with the link sent to that address."
+msgstr "Votre adresse chez ${provider} est maintenant ${address}. Elle deviendra l'adresse de votre compte ici quand vous l'aurez confirmée avec le lien envoyé à cette adresse."
+
+#: novaideo/oidc_sso.py
+msgid "Confirm my address"
+msgstr "Confirmer mon adresse"
+
+#: novaideo/views/user_management/confirm_address.py
+msgid "A new message was sent: its link replaces the one of the message before."
+msgstr "Un nouveau message a été envoyé : son lien remplace celui du message précédent."
+
+#: novaideo/views/user_management/confirm_address.py
+msgid "A message left a moment ago: wait a few minutes before asking for another one."
+msgstr "Un message vient de partir : attendez quelques minutes avant d'en demander un autre."
+
+#: novaideo/views/user_management/confirm_address.py
+msgid "No more message can be sent to this address. If it is not the right one, correct it at the identity provider; otherwise ask the site administrator."
+msgstr "Plus aucun message ne peut être envoyé à cette adresse. Si ce n'est pas la bonne, corrigez-la auprès du fournisseur d'identité ; sinon, adressez-vous à l'administrateur du site."
+
+#: novaideo/views/user_management/confirm_address.py
+msgid "Confirm your e-mail address"
+msgstr "Confirmez votre adresse électronique"
+
+#: novaideo/views/user_management/confirm_address.py
+msgid "No change of address is waiting for your confirmation."
+msgstr "Aucun changement d'adresse n'attend votre confirmation."
+
+#: novaideo/views/user_management/confirm_address.py
+msgid "Your e-mail address here is now ${address}."
+msgstr "Votre adresse électronique ici est maintenant ${address}."
+
+#: novaideo/views/user_management/templates/confirm_address.pt
+msgid "The e-mail address of your account here:"
+msgstr "L'adresse électronique de votre compte ici :"
+
+#: novaideo/views/user_management/templates/confirm_address.pt
+msgid "The address your identity gives now, which is not used here until you have confirmed it:"
+msgstr "L'adresse que donne maintenant votre identité, qui n'est pas utilisée ici tant que vous ne l'avez pas confirmée :"
+
+#: novaideo/views/user_management/templates/confirm_address.pt
+msgid "Once confirmed, this address receives the messages of the site and the links that recover the account. Confirm it only if this mailbox is yours."
+msgstr "Une fois confirmée, cette adresse reçoit les messages du site et les liens qui permettent de récupérer le compte. Ne la confirmez que si cette boîte est la vôtre."
+
+#: novaideo/views/user_management/templates/confirm_address.pt
+msgid "Use this address"
+msgstr "Utiliser cette adresse"
+
+#: novaideo/views/user_management/templates/confirm_address.pt
+msgid "A message was sent to that address: open the link it holds while you are signed in here. Only the link of the most recent message works, for two days."
+msgstr "Un message a été envoyé à cette adresse : ouvrez le lien qu'il contient pendant que vous êtes connecté ici. Seul le lien du message le plus récent fonctionne, pendant deux jours."
+
+#: novaideo/views/user_management/templates/confirm_address.pt
+msgid "Send the message again"
+msgstr "Renvoyer le message"

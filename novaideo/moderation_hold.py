@@ -25,8 +25,8 @@ first members keeps the historical behaviour.
 How it holds together
 ---------------------
 A ballot starts in one transaction or not at all
-(``content_ballot_management.start_ballot``): there is never a ballot
-half built to find, to finish or to clean. So the rules are short:
+(``content_ballot_management.start_ballot``): no ballot is left half
+built any more. So the rules are short:
 
 - a file is written in the queue only when it has to wait (no
   elector, or a start that failed and was taken back), in the
@@ -34,6 +34,18 @@ half built to find, to finish or to clean. So the rules are short:
 - it leaves the queue in the transaction that starts its ballot, or
   when it no longer waits (decided by a moderator, removed);
 - nothing here ever removes a ballot.
+
+What was left before
+--------------------
+A database that ran an earlier version can hold what an interrupted
+start left: a ballot process without a ballot box, in which nobody
+can vote. That is not the ballot the file waits for
+(``content_ballot_management.ballot_is_void``: no process to vote in,
+no vote, no voter — read without guessing, an error is an error). The
+file keeps waiting, and the shell is removed in the transaction that
+starts its ballot. A file such a shell took out of the queue is put
+back by :func:`requeue_stranded`, which an administrator runs once
+(see the guide of the connector).
 
 Two requests that deal with the same file at once — two sign-ins
 that take it up, a sign-in and a moderator who decides it — write
@@ -129,16 +141,106 @@ def _own_ballots(context, kind):
             if getattr(ballot, 'id', None) == BALLOT_ID[kind]]
 
 
+def has_ballot(context, kind):
+    """Does this file have ITS ballot: one in which somebody can
+    vote, or did? An empty shell left by an interrupted start is not
+    one. The other ballots of a content (a proposal under a vote of
+    its working group) say nothing about this one."""
+    from novaideo.content.processes.content_ballot_management import (
+        ballot_is_void)
+    return any(not ballot_is_void(ballot)
+               for ballot in _own_ballots(context, kind))
+
+
 def still_waiting(context, kind):
-    """Does this file still wait for ITS ballot? Not when it was
-    removed, decided by a moderator, or given that ballot meanwhile.
-    The other ballots of a content (a proposal under a vote of its
-    working group) say nothing about this one."""
+    """Does this file still wait for its ballot? Not when it was
+    removed, decided by a moderator, or given that ballot
+    meanwhile."""
     if context is None or getattr(context, '__parent__', None) is None:
         return False
     if WAITING_STATE[kind] not in getattr(context, 'state', ()):
         return False
-    return not _own_ballots(context, kind)
+    return not has_ballot(context, kind)
+
+
+def clear_shells(context, kind):
+    """Remove the empty shells an interrupted start left on this
+    file, before its ballot is started. Returns their number."""
+    from novaideo.content.processes.content_ballot_management import (
+        ballot_is_void, discard_void_ballot)
+    removed = 0
+    for ballot in _own_ballots(context, kind):
+        if ballot_is_void(ballot):
+            log.warning(
+                'moderation: the %s %s carried a ballot nobody could '
+                'vote in (an interrupted start): removed, a ballot '
+                'is started', kind, get_oid(context, None))
+            discard_void_ballot(context, ballot)
+            removed += 1
+    return removed
+
+
+def _moderated(kind, root):
+    """Does a file of this kind wait for a ballot on this site?"""
+    if kind == 'registration':
+        return bool(getattr(root, 'moderate_registration', False))
+    if kind in ('idea', 'proposal'):
+        return kind in (getattr(root, 'content_to_moderate', None) or ())
+    return True
+
+
+def _in_waiting_state(kind):
+    """The files of this kind the catalog knows in their waiting
+    state."""
+    from dace.util import find_catalog
+    from novaideo.content import interface
+    provided = {'idea': interface.Iidea,
+                'proposal': interface.IProposal,
+                'registration': interface.IPreregistration,
+                'report': interface.ISignalableEntity}[kind]
+    catalog = find_catalog('dace')
+    query = catalog['object_provides'].any((provided.__identifier__,)) & \
+        catalog['object_states'].any((WAITING_STATE[kind],))
+    return query.execute().all()
+
+
+def stranded(root, registry=None):
+    """The ``(kind, context)`` of the files that wait for a ballot,
+    have none in which somebody can vote, and are in no queue: nothing
+    would ever take them up.
+
+    That cannot happen any more; it could, while a ballot process
+    without a ballot box counted as the ballot of its file. Empty on a
+    site that does not hold (no connector): a file without elector is
+    decided by default there.
+    """
+    if not holds_decisions(registry):
+        return []
+    queued = set(held(root))
+    found = []
+    for kind in sorted(WAITING_STATE):
+        if not _moderated(kind, root):
+            continue
+        for context in _in_waiting_state(kind):
+            if (kind, get_oid(context, None)) not in queued and \
+               still_waiting(context, kind):
+                found.append((kind, context))
+    return found
+
+
+def requeue_stranded(root, registry=None):
+    """Put the stranded files back in the queue: their ballot starts
+    when a Cooperator who can vote signs in. Returns their number.
+
+    For an administrator, once, on a database that ran a version in
+    which a start could be interrupted (``pshell``; outside a web
+    request, ``request.root = root`` first).
+    """
+    files = stranded(root, registry)
+    for kind, context in files:
+        hold(context, kind, root, registry,
+             reason='found waiting with no ballot')
+    return len(files)
 
 
 def _start(kind, context, request, root, **kw):
@@ -191,23 +293,28 @@ def _attempt(context, kind, request, root, **kw):
         TransactionMark, retry_the_request)
     mark = TransactionMark()
     try:
+        clear_shells(context, kind)
         started = _start(kind, context, request, root, **kw)
     except TransientError:
         retry_the_request()
         raise
     except Exception:
-        if not _own_ballots(context, kind):
-            log.exception(
-                'moderation: the ballot of the %s %s could not start',
-                kind, get_oid(context, None))
+        log.exception(
+            'moderation: the ballot of the %s %s could not start, or '
+            'what follows its start failed', kind, get_oid(context, None))
+        try:
+            there = has_ballot(context, kind)
+        except TransientError:
+            retry_the_request()
+            raise
+        except Exception:
+            # cannot even be read: as it was before the attempt
+            there = False
+        if not there:
             mark.take_back()
             return False, 'the ballot could not start'
         # the ballot is there, the electors can vote: what came
         # after it (a message to the author) is not worth it
-        log.exception(
-            'moderation: the ballot of the %s %s is started, but '
-            'what follows its start failed',
-            kind, get_oid(context, None))
         started = True
     if not started:
         return False, 'no elector available'

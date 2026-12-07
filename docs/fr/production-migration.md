@@ -58,7 +58,7 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    `SIBLINGS=0` (strictement les commits verrouillés). La
    construction n'est une cible valide que si les deux étages de CI
    sont verts à ce commit ET si la suite de caractérisation complète
-   (268 tests, 217 + 51) passe localement sur la construction fraîche,
+   (290 tests, 239 + 51) passe localement sur la construction fraîche,
    en ses deux moitiés (les filtres `-m` exacts
    sont dans [`modern-harness.md`](modern-harness.md)). Cela prouve la
    cible AVANT toute donnée de production. Après le merge-back vers
@@ -72,8 +72,21 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    print(secrets.token_urlsafe(48))"` — et les mêmes dans les deux
    fichiers ini : le site ne démarre pas sur le `CHANGE-ME` du
    gabarit, et signale à chaque démarrage un secret de moins de
-   32 caractères. Garder `novaideo.secure_cookies = true` (le site
-   est servi en HTTPS).
+   32 caractères. Ne pas reprendre les secrets de l'instance
+   legacy : de nouveaux secrets déconnectent tous les navigateurs à
+   la bascule, ce qui est voulu (une session d'avant est un pickle ;
+   et si cette instance tournait sur les valeurs des ini versionnés,
+   elles sont publiques). Garder
+   `novaideo.secure_cookies = true` (le site est servi en HTTPS),
+   ainsi que `novaideo.session_serializer = json` et
+   `novaideo.auth_timeout` tels que le gabarit les pose : le témoin
+   de session est écrit comme une donnée, le témoin
+   d'authentification a une durée de vie
+   ([`sso-keycloak.md`](sso-keycloak.md), *Côté KuneAgi*). Des
+   fichiers ini écrits avant l'existence de ces lignes — ceux de
+   l'archive d'août 2026 — ne les portent pas : vérifier, trois
+   lignes par fichier, par
+   `grep -n 'secure_cookies\|session_serializer\|auth_timeout' etc/production*.ini`.
    Garder `tm.annotate_user = false` (non optionnel sur la pile
    moderne) et garder pour l'instant le **bloc du profil de réveil**
    tel que livré (`novaideo.mail_debug = true` → `var/mail-out/`,
@@ -155,6 +168,13 @@ Une porte qui échoue → stop, investigation, et au besoin repli
    unique, non par la dernière ligne — est partie vers ce port : l'ancienne
    pile répond 200 elle aussi.
 4. Alors seulement, basculer le DNS vers la nouvelle instance.
+
+À l'activation du connecteur Keycloak
+([`sso-keycloak.md`](sso-keycloak.md)), exécuter une fois le
+contrôle `stranded` de sa section *Scrutins* : il liste les dossiers
+modérés qu'un démarrage interrompu sous une version antérieure a
+laissés en attente hors de la file. Mesuré sur l'archive d'août
+2026 : aucun.
 
 ## 7. Rollback
 
