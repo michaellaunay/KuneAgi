@@ -1078,9 +1078,24 @@ class TestOidcSso(FunctionalTests):
     def test_another_ballot_does_not_stand_for_the_awaited_one(self):
         from novaideo import moderation_hold
 
+        class Context(object):
+            def get_involved_collection(self, name):
+                return ['a vote process']
+
+        class Voting(object):
+            ballots = ['a ballot box']
+            execution_context = Context()
+
+        class Action(object):
+            sub_process = Voting()
+
         class Ballot(object):
-            def __init__(self, id):
+            def __init__(self, id, usable=True):
                 self.id = id
+                self.actions = [Action()] if usable else []
+
+            def get_actions(self, name):
+                return self.actions
 
         class Content(object):
             __parent__ = object()
@@ -1093,6 +1108,10 @@ class TestOidcSso(FunctionalTests):
         self.assertTrue(moderation_hold.still_waiting(content, 'report'))
         content.ballot_processes = [Ballot('contentreportdecision')]
         self.assertFalse(moderation_hold.still_waiting(content, 'report'))
+        # ... and a ballot in which nobody can vote is no ballot
+        content.ballot_processes = [
+            Ballot('contentreportdecision', usable=False)]
+        self.assertTrue(moderation_hold.still_waiting(content, 'report'))
         content.ballot_processes = []
         content.state = ['published']
         self.assertFalse(moderation_hold.still_waiting(content, 'report'))
@@ -1436,6 +1455,157 @@ class TestOidcSso(FunctionalTests):
         self.assertEqual(moderation_hold.held(self.root), [])
         self.assertEqual(len(idea.ballots), 1)
         self.assertEqual(len(idea.ballot_processes), 1)
+
+    def test_an_interrupted_start_is_cleared_then_done_again(self):
+        from dace.util import find_service
+        from novaideo import moderation_hold
+        from novaideo.content.ballot import Ballot
+        from novaideo.content.processes.content_ballot_management import (
+            ballot_is_usable)
+        self._moderated()
+        self._sign_in('kill-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Killed half way')
+        runtime = find_service('runtime')
+        before = len(runtime.processes)
+
+        class Killed(BaseException):
+            """The process dies: no handler cleans anything."""
+
+        original = Ballot.run_ballot
+
+        def dying(ballot, context=None):
+            original(ballot, context)
+            raise Killed()
+
+        Ballot.run_ballot = dying
+        try:
+            self.assertRaises(
+                Killed, self._sign_in, 'kill-c@example.com',
+                self.COOPERATOR)
+        finally:
+            Ballot.run_ballot = original
+        # what the engine had committed: a ballot process, nobody
+        # can vote in it
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertFalse(ballot_is_usable(idea.ballot_processes[0]))
+        self.assertEqual(len(moderation_hold.held(self.root)), 1)
+        self.assertTrue(moderation_hold.still_waiting(idea, 'idea'))
+        # the next sign-in clears it and starts a ballot that works
+        _, elector = self._sign_in('kill-c@example.com', self.COOPERATOR)
+        self.assertEqual(moderation_hold.held(self.root), [])
+        self.assertEqual(len(idea.ballot_processes), 1)
+        self.assertTrue(ballot_is_usable(idea.ballot_processes[0]))
+        self.assertEqual(len(idea.ballots), 1)
+        self.assertEqual(len(runtime.processes), before + 3)
+        self.assertTrue(has_role(
+            user=elector, role=('LocalModerator', idea),
+            ignore_superiors=True))
+
+    def test_a_failing_graph_leaves_no_process(self):
+        from dace.util import find_service
+        from dace.processinstance.process import Process
+        from novaideo import moderation_hold
+        self._moderated()
+        self._sign_in('graph-a@example.com', self.COOPERATOR)
+        idea = self._submit_idea('Graph down')
+        runtime = find_service('runtime')
+        before = len(runtime.processes)
+        original = Process.defineGraph
+        # the ballot process, its sub-process, the vote process
+        for level in (1, 2, 3):
+            calls = []
+
+            def failing(process, definition):
+                calls.append(process)
+                if len(calls) == level:
+                    raise RuntimeError('graph %s' % level)
+                return original(process, definition)
+
+            Process.defineGraph = failing
+            try:
+                response, elector = self._sign_in(
+                    'graph-c@example.com', self.COOPERATOR)
+            finally:
+                Process.defineGraph = original
+            self.assertEqual(len(calls), level)
+            self.assertEqual(response.location, 'http://example.com/after')
+            self.assertEqual(len(moderation_hold.held(self.root)), 1)
+            self.assertEqual(len(runtime.processes), before, level)
+            self.assertEqual(list(idea.ballots), [])
+            self.assertFalse(idea.ballot_processes)
+            self.assertFalse(has_role(
+                user=elector, role=('LocalModerator', idea),
+                ignore_superiors=True))
+        self._sign_in('graph-c@example.com', self.COOPERATOR)
+        self.assertEqual(moderation_hold.held(self.root), [])
+        self.assertEqual(len(runtime.processes), before + 3)
+
+    def test_a_mark_is_a_vote(self):
+        from novaideo.content.processes.member_notation_management \
+            .behaviors import note_processsecurity_validation
+        self._configure(recheck_after='3600', **self.LEVELS)
+        _, chief = self._sign_in('note-chief@example.com', self.COOPERATOR)
+        grant_roles(chief, roles=('SiteAdmin',))
+
+        class Report(object):
+            def get_elector(self, user):
+                return user
+
+            def he_voted(self, user):
+                return False
+
+        class Holder(object):
+            pass
+
+        process = Holder()
+        process.ballot = Holder()
+        process.ballot.report = Report()
+        self.request.user = chief
+        self.assertTrue(note_processsecurity_validation(process, None))
+        # a seat in the college from before, and a proof too old
+        chief.oidc_sso_checked_at -= datetime.timedelta(seconds=4000)
+        self.assertFalse(note_processsecurity_validation(process, None))
+        # ... or a status that Keycloak took back
+        self._sign_in('note-chief@example.com', self.ORDINARY)
+        self.assertFalse(note_processsecurity_validation(process, None))
+
+    def test_an_old_submission_gets_no_vote_of_today(self):
+        from novaideo.content.processes.proposal_management import (
+            behaviors)
+        self._configure(**self.LEVELS)
+        _, coop = self._sign_in('legacy-c@example.com', self.COOPERATOR)
+        seen = []
+
+        class Proposal(object):
+            author = coop
+            title = 'Old'
+
+            def __init__(self):
+                self.state = ['submitted']
+
+            # submitted before the right to vote was written down
+            submitted_appstruct = {'vote': False}
+
+        original = behaviors.confirm_proposal
+        behaviors.confirm_proposal = \
+            lambda context, request, user, appstruct, root: seen.append(
+                behaviors.author_may_vote(user, appstruct)) or []
+        alert, behaviors.alert = behaviors.alert, lambda *a, **kw: None
+        notify = self.request.registry.notify
+        self.request.registry.notify = lambda *a, **kw: None
+        try:
+            coop.email = ''
+            behaviors.publish_proposal_moderation(
+                Proposal(), self.request, self.root)
+            # without the connector: as it always was
+            del self.request.registry.settings['oidc_sso.issuer']
+            behaviors.publish_proposal_moderation(
+                Proposal(), self.request, self.root)
+        finally:
+            behaviors.confirm_proposal = original
+            behaviors.alert = alert
+            self.request.registry.notify = notify
+        self.assertEqual(seen, [False, True])
 
     def test_an_empty_key_is_a_key(self):
         from pyramid.httpexceptions import HTTPUnauthorized

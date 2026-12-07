@@ -67,12 +67,17 @@
 - Publishing one's own proposal writes the author's two first votes
   only if the author may vote. Casting a vote takes a proof that is
   not older than ``recheck_after``, site administrators included.
+  The same for the marks given to working-group members.
+- A held file leaves the queue only if somebody can vote in its
+  ballot; what an interrupted start left behind is removed and the
+  ballot started again. A failure while a process graph is built
+  leaves no orphan process.
 - Creating a proposal, an amendment or a correction no longer dies
   on ``HTMLParser.unescape`` (gone since Python 3.9) inside
   ``html_diff_wrapper``.
 - French strings for the SSO button and the new messages.
   ``docs/{en,fr}/sso-keycloak.md`` rewritten (Keycloak, KuneAgi and
-  AlirPunkto sides). Suite 199/199 (148+51).
+  AlirPunkto sides). Suite 203/203 (152+51).
 ### pyproject, uv.lock and library upgrade - 2026-12-05
 - Packaging moves to a PEP 621 ``pyproject.toml``; ``uv.lock`` is the
   only source of pins and now locks the git commits of the trio and

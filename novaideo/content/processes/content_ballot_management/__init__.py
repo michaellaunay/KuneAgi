@@ -6,6 +6,8 @@
 
 import datetime
 
+from persistent.list import PersistentList
+
 from dace.util import (
     find_service as dace_find_service)
 from dace.objectofcollaboration.principal.util import (
@@ -53,7 +55,9 @@ class BallotNotStarted(RuntimeError):
     """The ballot process exists but its first action failed."""
 
 
-def start_ballot_proc(context, process_id):
+def start_ballot_proc(context, process_id, created=None):
+    """Create and start a ballot process. ``created`` receives the
+    process as soon as it exists, for whoever must undo a failure."""
     def_container = dace_find_service('process_definition_container')
     runtime = dace_find_service('runtime')
     proc = None
@@ -61,6 +65,8 @@ def start_ballot_proc(context, process_id):
         pd = def_container.get_definition(process_id)
         proc = pd()
         proc.__name__ = proc.id
+        if created is not None:
+            created.append(proc)
         runtime.addtoproperty('processes', proc)
         proc.defineGraph(pd)
         proc.execution_context.add_involved_entity(
@@ -68,6 +74,30 @@ def start_ballot_proc(context, process_id):
         proc.execute()
 
     return proc
+
+
+def ballot_sub_process(ballot_proc):
+    """The voting sub-process of a ballot process, or None."""
+    actions = ballot_proc.get_actions('start_ballot')
+    return actions[0].sub_process if actions else None
+
+
+def ballot_is_usable(ballot_proc):
+    """Can somebody vote in this ballot? Not when its start was
+    interrupted: the engine commits along the way, and a process
+    killed in between leaves a ballot process without a ballot box,
+    or a box without its vote process."""
+    try:
+        sub_process = ballot_sub_process(ballot_proc)
+        if sub_process is None or \
+           not (getattr(sub_process, 'ballots', None) or ()):
+            return False
+        return bool(sub_process.execution_context.get_involved_collection(
+            'vote_processes'))
+    except Exception:
+        log.exception('ballot: cannot read the ballot %s',
+                      getattr(ballot_proc, 'id', None))
+        return False
 
 
 def ballot_result(vote_action, default_value=False):
@@ -105,12 +135,9 @@ def start_ballot(
         granted = [elector for elector in electors
                    if not has_role(user=elector, role=(role, context),
                                    ignore_superiors=True)]
-        for elector in granted:
-            grant_roles(
-                user=elector,
-                roles=((role, context),))
 
     known_ballots = list(getattr(context, 'ballots', None) or ())
+    created = []
     ballot_proc = None
     # The engine swallows every error of an action and answers False
     # (execute_action): a ballot left half started would look like a
@@ -120,7 +147,7 @@ def start_ballot(
     try:
         # start a moderation process
         ballot_proc = start_ballot_proc(
-            context, process_id)
+            context, process_id, created)
         if ballot_proc:
             ballot_proc.execution_context.add_involved_collection(
                 'electors', electors)
@@ -130,6 +157,16 @@ def start_ballot(
 
             ballot_proc.initiator = initiator
             ballot_proc.subjects = subjects
+            # written on the process, and granted only now: after an
+            # interruption, whoever cleans up finds the process and,
+            # on it, the roles to take back
+            ballot_proc.granted_role = role
+            ballot_proc.granted_electors = PersistentList(granted)
+            for elector in granted:
+                grant_roles(
+                    user=elector,
+                    roles=((role, context),))
+
             if not ballot_proc.execute_action(
                     context, request, 'start_ballot', {}):
                 raise BallotNotStarted(
@@ -137,7 +174,8 @@ def start_ballot(
     except TransientError:
         raise  # a write conflict: the whole request is retried
     except Exception as error:
-        discard_ballot(context, ballot_proc, granted, role, known_ballots)
+        discard_ballot(context, created[0] if created else None,
+                       known_ballots)
         if isinstance(error, BallotNotStarted):
             raise
         log.exception('ballot: the %s ballot failed to start', process_id)
@@ -147,16 +185,17 @@ def start_ballot(
     return ballot_proc
 
 
-def discard_ballot(context, ballot_proc, granted, role, known_ballots=None):
-    """Undo a ballot whose start failed: its processes, its ballots
-    on the content, the role it gave (``granted``: the electors who
-    did not hold it before)."""
+def discard_ballot(context, ballot_proc, known_ballots=None):
+    """Undo a ballot whose start failed or was interrupted: its
+    processes, its ballots on the content, the role it gave (to the
+    electors who did not hold it before)."""
+    if ballot_proc is None:
+        return
     runtime = dace_find_service('runtime')
     try:
-        if ballot_proc is not None:
-            actions = ballot_proc.get_actions('start_ballot')
-            if actions:
-                remove_vote_processes(actions[0], runtime)
+        sub_process = ballot_sub_process(ballot_proc)
+        if sub_process is not None:
+            discard_sub_process(context, sub_process, runtime)
         if known_ballots is not None:
             # every ballot the attempt left on the content, even when
             # the sub-process never got to know it
@@ -166,13 +205,27 @@ def discard_ballot(context, ballot_proc, granted, role, known_ballots=None):
     except Exception:
         log.exception('ballot: cannot clean the sub-processes of %s',
                       getattr(ballot_proc, 'id', None))
-    if ballot_proc is not None:
-        if getattr(ballot_proc, '__parent__', None) is not None:
-            runtime.delfromproperty('processes', ballot_proc)
+    if getattr(ballot_proc, '__parent__', None) is not None:
+        runtime.delfromproperty('processes', ballot_proc)
+    if ballot_proc in (getattr(context, 'ballot_processes', None) or ()):
         context.delfromproperty('ballot_processes', ballot_proc)
+    role = getattr(ballot_proc, 'granted_role', None)
     if role:
-        for elector in granted:
+        for elector in list(
+                getattr(ballot_proc, 'granted_electors', None) or ()):
             revoke_roles(user=elector, roles=((role, context),))
+
+
+def discard_sub_process(context, sub_process, runtime):
+    """Take a voting sub-process out, with its ballots and their
+    vote processes."""
+    for ballot in list(getattr(sub_process, 'ballots', None) or ()):
+        discard_ballot_box(context, ballot, runtime)
+    vote_processes = sub_process.execution_context.get_involved_collection(
+        'vote_processes') or ()
+    for process in list(vote_processes) + [sub_process]:
+        if getattr(process, '__parent__', None) is not None:
+            runtime.delfromproperty('processes', process)
 
 
 def discard_ballot_box(context, ballot, runtime, processes=()):

@@ -25,13 +25,43 @@ from .behaviors import (
 from novaideo import _
 from novaideo.content.processes.ballot_processes import close_votes
 from novaideo.content.ballot import Ballot, DEFAULT_BALLOT_GROUP
-from . import get_ballot_data_by_type, discard_ballot_box
+from . import (
+    get_ballot_data_by_type, discard_ballot_box, discard_sub_process)
 
 
 class SubProcess(OriginSubProcess):
 
     def __init__(self, definition):
         super(SubProcess, self).__init__(definition)
+
+    def _start_subprocess(self, action):
+        """The engine's own, with two differences. The sub-process
+        is tied to its action BEFORE the runtime knows it: the engine
+        commits while the ballot is built, and what an interruption
+        leaves must be findable from the ballot process. And a
+        failure takes back what was created."""
+        def_container = find_service('process_definition_container')
+        pd = def_container.get_definition(getattr(
+            self.definition.sub_process_definition, 'id',
+            self.definition.sub_process_definition))
+        proc = pd()
+        proc.__name__ = proc.id
+        proc.attachedTo = action
+        action.sub_process = proc
+        runtime = find_service('runtime')
+        runtime.addtoproperty('processes', proc)
+        try:
+            proc.defineGraph(pd)
+            self.definition._init_subprocess(self.process, proc)
+            proc.execute()
+        except Exception:
+            action.sub_process = None
+            content = self.process.execution_context.involved_entity(
+                'content')
+            discard_sub_process(content, proc, runtime)
+            raise
+        self.sub_processes.append(proc)
+        return proc
 
     def stop(self):
         request = get_current_request()
@@ -90,6 +120,8 @@ class SubProcessDefinition(OriginSubProcessDefinition):
             if ballot_subjects:
                 ballot.setproperty('subjects', ballot_subjects)
 
+            # known to the sub-process before anything is committed
+            subprocess.ballots = PersistentList([ballot])
             content.addtoproperty('ballots', ballot)
             report = ballot.report
             report.secret_ballot = ballot_data.get('secret_ballot', True)
@@ -104,8 +136,6 @@ class SubProcessDefinition(OriginSubProcessDefinition):
             ballot.title = title
             proc_id = 'content_vote_' + process.id
             processes = ballot.run_ballot() or []
-            subprocess.ballots = PersistentList()
-            subprocess.ballots.append(ballot)
             subprocess.execution_context.add_involved_collection(
                 'vote_processes', processes)
             subprocess.duration = duration

@@ -29,8 +29,10 @@ def note_processsecurity_validation(process, context):
     user = get_current()
     report = process.ballot.report
     elector = report.get_elector(user)
+    # a mark is a vote: a seat held from before is not enough
+    from novaideo.oidc_sso import may_vote
     return elector and not report.he_voted(elector) and \
-           global_user_processsecurity()
+           may_vote(user) and global_user_processsecurity()
 
 
 class Note(InfiniteCardinality):

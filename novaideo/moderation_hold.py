@@ -152,16 +152,36 @@ def start_or_hold(context, kind, request, root, **kw):
     return True
 
 
+def _own_ballots(context, kind):
+    return [ballot
+            for ballot in getattr(context, 'ballot_processes', None) or ()
+            if getattr(ballot, 'id', None) == BALLOT_ID[kind]]
+
+
 def still_waiting(context, kind):
     """Does this file still wait for ITS ballot? Not when it was
-    removed, decided by a moderator, or given that ballot meanwhile."""
+    removed, decided by a moderator, or given meanwhile a ballot in
+    which somebody can vote. A ballot process alone proves nothing:
+    an interrupted start leaves one without a ballot box."""
+    from novaideo.content.processes.content_ballot_management import (
+        ballot_is_usable)
     if context is None or getattr(context, '__parent__', None) is None:
         return False
     if WAITING_STATE[kind] not in getattr(context, 'state', ()):
         return False
-    return not any(
-        getattr(ballot, 'id', None) == BALLOT_ID[kind]
-        for ballot in getattr(context, 'ballot_processes', None) or ())
+    return not any(ballot_is_usable(ballot)
+                   for ballot in _own_ballots(context, kind))
+
+
+def clear_wreckage(context, kind):
+    """Remove what an interrupted start left on a file that still
+    waits: every ballot of its kind is then unusable."""
+    from novaideo.content.processes.content_ballot_management import (
+        discard_ballot)
+    for ballot in _own_ballots(context, kind):
+        log.warning('moderation: removing the unusable %s ballot of '
+                    '%s', kind, get_oid(context, None))
+        discard_ballot(context, ballot)
 
 
 def _starter(kind):
@@ -190,6 +210,7 @@ def release(request):
             continue
         savepoint = transaction.savepoint()
         try:
+            clear_wreckage(context, kind)
             done = _starter(kind)(context, request, root)
         except TransientError:
             raise  # a write conflict: the whole request is retried

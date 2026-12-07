@@ -310,7 +310,11 @@ members can vote is accepted, as for an empty group. An author who
 publishes their proposal keeps that right without being a Cooperator
 (a site administrator, say), but their two first votes — duration of
 the cycle, publication — are written in the ballot boxes only if
-they may vote.
+they may vote. The same goes for the marks given to the members of
+a working group. A proposal submitted to moderation before this
+version, and decided after, is published without those two votes:
+the author's right on the day of the submission was not written
+down.
 
 **No elector, no decision.** At go-live that pool may be empty or
 nearly so: while few Cooperators have bound their account, the draw
@@ -343,6 +347,13 @@ with electors at hand — whatever was created is undone (ballot box,
 processes, the role of the electors named for this ballot only) and
 the file waits for the next sign-in (`moderation: the ballot … could
 not start`).
+
+If the server is stopped while a ballot starts, a ballot in which
+nobody can vote may remain (no ballot box, or no vote process). A
+file therefore leaves the queue only if its ballot is **usable**;
+otherwise that remainder is removed at the next sign-in
+(`moderation: removing the unusable … ballot`) and the ballot is
+started again.
 
 Meanwhile the existing remedies stay open: a moderator can archive
 a submitted idea, a site administrator can remove a registration.

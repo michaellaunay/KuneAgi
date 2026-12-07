@@ -58,7 +58,7 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    `SIBLINGS=0` (strictement les commits verrouillés). La
    construction n'est une cible valide que si les deux étages de CI
    sont verts à ce commit ET si la suite de caractérisation complète
-   (199 tests, 148 + 51) passe localement sur la construction fraîche,
+   (203 tests, 152 + 51) passe localement sur la construction fraîche,
    en ses deux moitiés (les filtres `-m` exacts
    sont dans [`modern-harness.md`](modern-harness.md)). Cela prouve la
    cible AVANT toute donnée de production. Après le merge-back vers

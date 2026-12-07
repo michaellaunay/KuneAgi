@@ -78,7 +78,7 @@ from novaideo.content.processes.content_ballot_management import (
     get_ballot_alert_data)
 from novaideo.moderation_hold import start_or_hold
 from novaideo.oidc_sso import (
-    eligible_electors, may_be_drawn, may_vote)
+    eligible_electors, may_be_drawn, may_vote, is_configured)
 from novaideo.content.processes.content_ballot_management.behaviors import (
     StartBallot)
 from novaideo.content.processes.member_notation_management import (
@@ -349,7 +349,13 @@ def calculate_improvement_cycle_duration(process):
 def publish_proposal_moderation(context, request, root, **kw):
     user = context.author
     context.state.remove('submitted')
-    submitted_appstruct = getattr(context, 'submitted_appstruct', {})
+    submitted_appstruct = dict(getattr(context, 'submitted_appstruct', {}))
+    # submitted before the right to vote was written down: with the
+    # connector nobody can tell what it was then, and the right of
+    # today would hand two votes to an author who became a Cooperator
+    # since. No vote is written; without the connector, as always.
+    submitted_appstruct.setdefault(
+        VOTE_RIGHT_KEY, not is_configured(request.registry))
     not_published_ideas = confirm_proposal(
         context, request, user, submitted_appstruct, root)
     alert('internal', [root], [user],

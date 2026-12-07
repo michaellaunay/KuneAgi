@@ -321,7 +321,11 @@ groupe dont aucun membre ne peut voter est acceptée, comme pour un
 groupe vide. L'auteur qui publie sa proposition garde ce droit sans
 être Coopérateur (un administrateur du site, par exemple), mais ses
 deux votes initiaux — durée du cycle, publication — ne sont inscrits
-dans les urnes que s'il peut voter.
+dans les urnes que s'il peut voter. Il en va de même de la notation
+des membres d'un groupe de travail. Une proposition soumise à
+modération avant cette version, et décidée après, est publiée sans
+ces deux votes : le droit de l'auteur au jour de la soumission n'a
+pas été noté.
 
 **Sans électeur, pas de décision.** À la mise en service, ce vivier
 peut être vide ou presque : tant que peu de Coopérateurs ont lié
@@ -356,6 +360,13 @@ scrutin et n'en sort qu'une fois le scrutin démarré. Si le démarrage
 créé est défait (urne, processus, rôle des électeurs désignés pour
 ce scrutin seulement) et le dossier attend la connexion suivante
 (`moderation: the ballot … could not start`).
+
+Si le serveur est arrêté pendant le démarrage, il peut rester un
+scrutin où personne ne peut voter (pas d'urne, ou pas de processus
+de vote). Un dossier ne quitte donc la file que si son scrutin est
+**utilisable** ; sinon ce reste est retiré à la connexion suivante
+(`moderation: removing the unusable … ballot`) et le scrutin est
+relancé.
 
 Entre-temps, les recours existants restent ouverts : un modérateur
 peut archiver une idée soumise, un administrateur du site supprimer

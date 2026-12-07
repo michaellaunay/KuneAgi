@@ -751,3 +751,10 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   neither box nor sub-process; voting takes a proof that is not too
   old, administrators included. Suite 199/199 (148 + 51);
   end-to-end 61/61.
+- **Eighth counter-audit of the connector: interruptions
+  (2026-12-06).** Four findings confirmed. A file leaves the queue
+  only if its ballot is usable; what a stop during a start left is
+  removed at the release. Each process of a ballot is tied to its
+  parent before it enters the engine. Marking members takes the
+  right to vote. A submission older than the update writes no first
+  votes. Suite 203/203 (152 + 51); end-to-end 61/61.

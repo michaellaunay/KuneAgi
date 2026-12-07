@@ -806,3 +806,11 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   qu'il a accordés et ne laisse ni urne ni sous-processus ; voter
   demande une preuve à jour, administrateurs compris. Suite 199/199
   (148 + 51) ; bout en bout 61/61.
+- **Huitième contre-audit du connecteur : interruptions
+  (06/12/2026).** Quatre constats confirmés. Un dossier ne quitte la
+  file que si son scrutin est utilisable ; ce qu'un arrêt en cours
+  de démarrage a laissé est retiré à la reprise. Chaque processus
+  d'un scrutin est relié à son parent avant d'entrer dans le moteur.
+  La notation des membres demande le droit de vote. Une soumission
+  antérieure à la mise à jour n'inscrit pas de votes initiaux. Suite
+  203/203 (152 + 51) ; bout en bout 61/61.
