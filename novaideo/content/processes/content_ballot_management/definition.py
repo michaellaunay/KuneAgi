@@ -16,7 +16,7 @@ from dace.processdefinition.eventdef import (
     EndEventDefinition)
 from dace.processinstance.activity import (
     SubProcess as OriginSubProcess)
-from dace.util import getSite, find_service
+from dace.util import getSite
 from pontus.core import VisualisableElement
 
 from .behaviors import (
@@ -25,43 +25,13 @@ from .behaviors import (
 from novaideo import _
 from novaideo.content.processes.ballot_processes import close_votes
 from novaideo.content.ballot import Ballot, DEFAULT_BALLOT_GROUP
-from . import (
-    get_ballot_data_by_type, discard_ballot_box, discard_sub_process)
+from . import get_ballot_data_by_type
 
 
 class SubProcess(OriginSubProcess):
 
     def __init__(self, definition):
         super(SubProcess, self).__init__(definition)
-
-    def _start_subprocess(self, action):
-        """The engine's own, with two differences. The sub-process
-        is tied to its action BEFORE the runtime knows it: the engine
-        commits while the ballot is built, and what an interruption
-        leaves must be findable from the ballot process. And a
-        failure takes back what was created."""
-        def_container = find_service('process_definition_container')
-        pd = def_container.get_definition(getattr(
-            self.definition.sub_process_definition, 'id',
-            self.definition.sub_process_definition))
-        proc = pd()
-        proc.__name__ = proc.id
-        proc.attachedTo = action
-        action.sub_process = proc
-        runtime = find_service('runtime')
-        runtime.addtoproperty('processes', proc)
-        try:
-            proc.defineGraph(pd)
-            self.definition._init_subprocess(self.process, proc)
-            proc.execute()
-        except Exception:
-            action.sub_process = None
-            content = self.process.execution_context.involved_entity(
-                'content')
-            discard_sub_process(content, proc, runtime)
-            raise
-        self.sub_processes.append(proc)
-        return proc
 
     def stop(self):
         request = get_current_request()
@@ -98,55 +68,41 @@ class SubProcessDefinition(OriginSubProcessDefinition):
             'content')
         electors = execution_context.get_involved_collection(
             'electors')
-        # A failure half way must leave nothing behind: the ballot is
-        # hung on the content before the sub-process knows it, and the
-        # engine only reports that the action failed.
-        ballot = None
-        processes = []
-        try:
-            subjects = [content]
-            ballot_data = get_ballot_data_by_type(content, process.id)
-            ballot = Ballot('Referendum', electors, subjects, duration,
-                            true_val=ballot_data.get(
-                                'true_value'),
-                            false_val=ballot_data.get(
-                                'false_value'),
-                            group=ballot_data.get(
-                                'group', DEFAULT_BALLOT_GROUP),
-                            period_validity=pvd)
-            if initiator:
-                ballot.setproperty('initiator', initiator)
+        subjects = [content]
+        ballot_data = get_ballot_data_by_type(content, process.id)
+        ballot = Ballot('Referendum', electors, subjects, duration,
+                        true_val=ballot_data.get(
+                            'true_value'),
+                        false_val=ballot_data.get(
+                            'false_value'),
+                        group=ballot_data.get(
+                            'group', DEFAULT_BALLOT_GROUP),
+                        period_validity=pvd)
+        if initiator:
+            ballot.setproperty('initiator', initiator)
 
-            if ballot_subjects:
-                ballot.setproperty('subjects', ballot_subjects)
+        if ballot_subjects:
+            ballot.setproperty('subjects', ballot_subjects)
 
-            # known to the sub-process before anything is committed
-            subprocess.ballots = PersistentList([ballot])
-            content.addtoproperty('ballots', ballot)
-            report = ballot.report
-            report.secret_ballot = ballot_data.get('secret_ballot', True)
-            report.description = ballot_data.get(
-                'ballot_description', '')
-            report.description_template = ballot_data.get(
-                'ballot_description_template', None)
-            title = ballot_data.get('ballot_title')
-            if hasattr(title, '__call__'):
-                title = title(process, content)
+        content.addtoproperty('ballots', ballot)
+        report = ballot.report
+        report.secret_ballot = ballot_data.get('secret_ballot', True)
+        report.description = ballot_data.get(
+            'ballot_description', '')
+        report.description_template = ballot_data.get(
+            'ballot_description_template', None)
+        title = ballot_data.get('ballot_title')
+        if hasattr(title, '__call__'):
+            title = title(process, content)
 
-            ballot.title = title
-            proc_id = 'content_vote_' + process.id
-            processes = ballot.run_ballot() or []
-            subprocess.execution_context.add_involved_collection(
-                'vote_processes', processes)
-            subprocess.duration = duration
-        except Exception:
-            runtime = find_service('runtime')
-            if ballot is not None:
-                discard_ballot_box(content, ballot, runtime, processes)
-            subprocess.ballots = PersistentList()
-            if getattr(subprocess, '__parent__', None) is not None:
-                runtime.delfromproperty('processes', subprocess)
-            raise
+        ballot.title = title
+        proc_id = 'content_vote_' + process.id
+        processes = ballot.run_ballot()
+        subprocess.ballots = PersistentList()
+        subprocess.ballots.append(ballot)
+        subprocess.execution_context.add_involved_collection(
+            'vote_processes', processes)
+        subprocess.duration = duration
 
 
 class ContentBallot(ProcessDefinition, VisualisableElement):

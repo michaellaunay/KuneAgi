@@ -1173,6 +1173,80 @@ def evolve_user_dates(root, registry):
     log.info('User dates (submission, report) evolved.')
 
 
+#: what the example files ship in place of a secret
+PLACEHOLDER_SECRETS = ('change-me', 'changeme', 'change_me', 'secret',
+                       '...')
+#: a signing secret shorter than this is within reach of a guess
+SECRET_MIN_LENGTH = 32
+
+
+def check_signing_secret(name, value):
+    """The two secrets sign the cookies that say who a browser is:
+    whoever knows one signs in as any member, administrators included
+    (and, the session being pickled, runs code on the server). The
+    placeholder of an example file is known to everybody: the site
+    does not start on it. A short one is reported at each start."""
+    text = str(value or '').strip()
+    if text.lower() in PLACEHOLDER_SECRETS:
+        raise ConfigurationError(
+            '%s is still the placeholder of the example file: whoever '
+            'read that file can sign in as any member. Set a long '
+            'random value of your own, for instance the output of: '
+            'python3 -c "import secrets; print(secrets.token_urlsafe(48))"'
+            % name)
+
+    if len(text) < SECRET_MIN_LENGTH:
+        log.error(
+            '%s is %d characters long: a value that short can be '
+            'guessed, and whoever guesses it signs in as any member. '
+            'Use at least %d random characters (and never a value '
+            'kept in a source repository).',
+            name, len(text), SECRET_MIN_LENGTH)
+
+
+def set_cookie_policies(config):
+    """The session and the authentication cookies of the site.
+
+    Neither is readable by a script of the page: an injected markup
+    would otherwise walk away with the session of whoever reads it.
+    Where the site is served over HTTPS (``novaideo.secure_cookies =
+    true``) neither travels in clear either.
+    """
+    settings = config.registry.settings
+    secret = settings.get('novaideo.secret')
+    if secret is None:
+        raise ConfigurationError(
+            'You must set a novaideo.secret key in your .ini file')
+
+    check_signing_secret('novaideo.secret', secret)
+    secure = str(settings.get(
+        'novaideo.secure_cookies', 'false')).strip().lower()
+    if secure not in ('true', 'false'):
+        # a typo here would silently leave the cookies in clear
+        raise ConfigurationError(
+            'novaideo.secure_cookies must be true or false, not %r'
+            % (settings.get('novaideo.secure_cookies'),))
+
+    secure = secure == 'true'
+    session_factory = SignedCookieSessionFactory(
+        secret,
+        timeout=DEFAULT_SESSION_TIMEOUT,
+        reissue_time=3600,
+        httponly=True,
+        secure=secure)
+    config.set_session_factory(session_factory)
+    auth_secret = settings.get('substanced.secret')
+    if auth_secret:
+        check_signing_secret('substanced.secret', auth_secret)
+        # substanced builds its policy with the defaults of Pyramid:
+        # the same one here, with a cookie scripts cannot read
+        from pyramid.authentication import AuthTktAuthenticationPolicy
+        from substanced.principal import groupfinder
+        config.set_authentication_policy(AuthTktAuthenticationPolicy(
+            auth_secret, callback=groupfinder,
+            http_only=True, secure=secure))
+
+
 def main(global_config, **settings):
     """ This function returns a Pyramid WSGI application.
     """
@@ -1243,6 +1317,8 @@ def main(global_config, **settings):
     config.add_translation_dirs('deform:locale/')
     config.add_translation_dirs('colander:locale/')
     config.include('.graphql')
+    # the object a form edits is chosen by the site (see the module)
+    config.include('.form_guard')
     config.include('.oidc_sso')
     if asbool(config.registry.settings.get('novaideo.mail_debug', 'false')):
         # Wake-up profile (production-migration runbook): outbound
@@ -1261,17 +1337,7 @@ def main(global_config, **settings):
                            cache_max_age=86400)
     # config.add_subscriber(start_ioloop, IDatabaseOpenedWithRoot)
     config.set_locale_negotiator(my_locale_negotiator)
-    settings = config.registry.settings
-    secret = settings.get('novaideo.secret')
-    if secret is None:
-        raise ConfigurationError(
-            'You must set a novaideo.secret key in your .ini file')
-
-    session_factory = SignedCookieSessionFactory(
-        secret,
-        timeout=DEFAULT_SESSION_TIMEOUT,
-        reissue_time=3600)
-    config.set_session_factory(session_factory)
+    set_cookie_policies(config)
     return config.make_wsgi_app()
 
 

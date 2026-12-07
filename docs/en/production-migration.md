@@ -57,7 +57,7 @@ The supporting artifacts referenced here are in the repository:
    migration journal. On the target host build with `SIBLINGS=0`
    (strictly the locked commits). The build is a valid target only
    when both CI floors are green at that commit AND the full
-   characterisation suite (203 tests, 152 + 51) passes locally on the
+   characterisation suite (268 tests, 217 + 51) passes locally on the
    fresh build, in its two halves (the
    exact `-m` filters are in
    [`modern-harness.md`](modern-harness.md)). This proves the target
@@ -66,7 +66,14 @@ The supporting artifacts referenced here are in the repository:
    histories fast-forward, the trees are identical.
 
 2. `cp etc/production-modern.ini.example etc/production.ini`, then
-   edit: secrets, public URL, `mail.default_sender`, languages. Keep
+   edit: secrets, public URL, `mail.default_sender`, languages. The
+   two secrets (`substanced.secret`, `novaideo.secret`) are one long
+   random value each — `python3 -c "import secrets;
+   print(secrets.token_urlsafe(48))"` — and the same in both ini
+   files: the site does not start on the `CHANGE-ME` of the
+   template, and reports a secret shorter than 32 characters at each
+   start. Keep `novaideo.secure_cookies = true` (the site is served
+   over HTTPS). Keep
    `tm.annotate_user = false` (not optional on the modern stack) and
    keep the **wake-up profile block** as shipped for now
    (`novaideo.mail_debug = true` → `var/mail-out/`, `sms.service` →
@@ -99,7 +106,15 @@ blobs under `var/blobstorage/`; create `var/mail-out/` and
 - The application boots and serves; admin login works — this gate
   also proves that the ERA password hashes (`$2a`, cryptacular)
   verify under the modern stack: the campaign's password-API fix
-  honours both generations (bcrypt-compatible).
+  honours both generations (bcrypt-compatible). Test the login
+  **through the HTTPS frontend**: with
+  `novaideo.secure_cookies = true` a browser (or `curl`) that
+  reaches the instance over plain HTTP does not send its cookies
+  back, and the login seems to succeed without holding. Behind the
+  frontend nothing else is needed: the application reads the cookie
+  whatever scheme it sees itself. As long as the instance can only
+  be reached over plain HTTP, set the line to `false` in both files
+  — and back to `true` before the opening.
 - Aggregate census matches the rehearsal figures for this base
   (records, classes, zero broken).
 - Catalog queries answer; key listings render.

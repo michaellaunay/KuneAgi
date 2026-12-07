@@ -1,6 +1,7 @@
 <div class="display-api-token" i18n:domain="novaideo">
     <span tal:condition="api_token" i18n:translate="">Your API token is <strong i18n:name="api_token">${api_token}</strong>. You can generate a new token below:</span>
-    <span tal:condition="not:api_token" i18n:translate="">You don't have an API token yet, you can generate a token below:</span>
+    <span tal:condition="not own and has_token" class="api-token-hidden" i18n:translate="">This account has an API token. Only its holder can read it.</span>
+    <span tal:condition="not:has_token" i18n:translate="">You don't have an API token yet, you can generate a token below:</span>
     <p tal:condition="sso and not sso_confirmed" class="sso-confirm">
         <span i18n:translate="">Your account signs in through the single sign-on: confirm your identity there first, then generate the token within five minutes.</span>
         <a class="btn btn-primary" href="${sso_confirm_url}" i18n:translate="">Confirm with the single sign-on</a>

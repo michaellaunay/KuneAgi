@@ -34,10 +34,10 @@ class BaseFunctionalTests(object):
                     # request.context (Phase 3 / M4 note, see pontus M2)
                     'tm.annotate_user': 'false',
                     'sms.service': 'pyramid_sms.ovh.OvhService',
-                    'substanced.secret': 'sosecret',
+                    'substanced.secret': 'for-the-tests-only-substanced-' + 32 * 'x',
                     'substanced.initial_login': 'admin',
                     'substanced.initial_password': 'admin',
-                    'novaideo.secret': 'seekri1',
+                    'novaideo.secret': 'for-the-tests-only-novaideo-' + 32 * 'x',
                     'substanced.uploads_tempdir': self.tmpdir,
                     'mail.default_sender': 'admin@example.com',
                     'pyramid.includes': [

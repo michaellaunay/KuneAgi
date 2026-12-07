@@ -4,16 +4,17 @@
 # licence: AGPL
 # author: Amen Souissi
 
+from pyramid.httpexceptions import HTTPForbidden
 from pyramid.view import view_config
 
 from dace.objectofcollaboration.principal.util import get_current
 from dace.processinstance.core import DEFAULTMAPPING_ACTIONS_VIEWS
-from pontus.view import BasicView
+from pontus.view import BasicView, ViewError
 
 from novaideo.content.processes.work_mode_processes.correction_work_mode_process.behaviors import (
     CorrectItem)
 from novaideo.content.correction import Correction
-from novaideo import _
+from novaideo import _, log
 from novaideo.utilities.pseudo_react import (
     get_components_data, get_all_updated_data)
 
@@ -69,6 +70,17 @@ class CorrectAllItemsView(BasicView):
     viewid = 'correctallitems'
 
     def __call__(self):
+        # this view has its own __call__: the validation that
+        # View.__call__ runs first has to be asked for (roles, state
+        # of the proposal, right to contribute). Without it, whoever
+        # could reach the correction voted on every item.
+        try:
+            self.validate()
+        except ViewError as error:
+            log.warning('correctallitems: refused (%s)',
+                        getattr(error, 'causes', None) or error)
+            raise HTTPForbidden()
+
         vote = self.params('vote')
         for item, data in self.context.corrections.items():
             self.execute({'item': item, 'vote': vote,

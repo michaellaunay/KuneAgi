@@ -7,7 +7,7 @@
 import colander
 import json
 from pyramid.view import view_config
-from pyramid.httpexceptions import HTTPFound
+from pyramid.httpexceptions import HTTPFound, HTTPForbidden
 from pyramid.threadlocal import get_current_registry
 from pyramid.response import Response
 
@@ -47,6 +47,13 @@ def merge_dicts(dicts):
 class FindEntitiesJsonAPI(WebServicesJsonView):
 
     def find_entities(self):
+        # the export is the administrators', as its form says (the
+        # ``Send`` behaviour below): this JSON twin of the form asked
+        # nothing, and handed out every attribute of every content —
+        # the address of its author included — to whoever called it
+        if not has_role(role=('SiteAdmin',)):
+            return HTTPForbidden()
+
         #page_limit, current_page, start, end = self._get_pagin_data()
         user = get_current()
         dace_catalog = find_catalog('dace')

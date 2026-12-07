@@ -758,3 +758,26 @@ Version française : [`../fr/worklog.md`](../fr/worklog.md).
   parent before it enters the engine. Marking members takes the
   right to vote. A submission older than the update writes no first
   votes. Suite 203/203 (152 + 51); end-to-end 61/61.
+- **Ninth counter-audit of the connector: one transaction
+  (2026-12-07).** Three findings confirmed (a submission duplicated
+  by a sign-in during the start of its ballot, a vote erased by a
+  transient read error, an application to a working group left
+  without ballot). A ballot is now built in one transaction: the
+  commits of the engine wait for the end of the request, a failed
+  start is taken back by a savepoint, a conflict replays the
+  request. The undoing by hand of the three previous passes is
+  removed; nothing removes a ballot any more.
+- **Own audit: what the connector rests on (2026-12-07).** Twenty
+  findings, audit §5.21. On the site: the object a form edits was
+  named by the browser (pontus) — the reference is now sealed
+  (`novaideo/form_guard.py`); actions run by views that did not
+  validate them; a contact form that relayed mail; an export, a
+  listing and an API token served to who should not read them;
+  cookies readable by scripts; a site that started on the secret of
+  the example file. On the connector: a pre-existing account is no
+  longer handed over on its address — its holder links it, with a
+  proof of this moment on both sides; a bound account is opened by
+  the SSO and by nothing else; a setting that cannot be read stops
+  the start. To do outside this repository: the fix in pontus, the
+  address confirmation of AlirPunkto, the secrets kept in the
+  versioned ini files. Suite 268/268 (217 + 51); end-to-end 81/81.

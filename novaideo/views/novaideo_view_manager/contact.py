@@ -19,7 +19,7 @@ from pontus.view_operation import MultipleView
 from pontus.schema import Schema
 
 from novaideo.content.processes.novaideo_view_manager.behaviors import (
-    Contact)
+    Contact, contact_emails)
 from novaideo import _
 from novaideo.widget import EmailInputWidget
 
@@ -33,13 +33,22 @@ def contact_choice(node, kw):
     return deform.widget.CheckboxChoiceWidget(values=values)
 
 
+@colander.deferred
+def contact_validator(node, kw):
+    # a choice among the contacts of the site: the widget alone does
+    # not check what comes back
+    return colander.All(
+        colander.Length(min=1),
+        colander.ContainsOnly(contact_emails(getSite())))
+
+
 class ContactSchema(Schema):
 
     services = colander.SchemaNode(
         colander.Set(),
         widget=contact_choice,
         title=_("Services to contact"),
-        validator=colander.Length(min=1)
+        validator=contact_validator
         )
 
     name = colander.SchemaNode(

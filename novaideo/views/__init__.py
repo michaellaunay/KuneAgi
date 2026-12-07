@@ -7,6 +7,7 @@ import datetime
 import pytz
 import json
 import itertools
+import re
 from pyramid.view import view_config
 from persistent.list import PersistentList
 from pyramid.threadlocal import get_current_registry
@@ -21,7 +22,7 @@ from dace.util import (
 from dace.objectofcollaboration.principal.util import (
     get_current)
 from dace.objectofcollaboration.object import Object
-from pontus.view import BasicView
+from pontus.view import BasicView, ViewError
 
 from novaideo.views.novaideo_view_manager.search import (
     get_default_searchable_content)
@@ -79,6 +80,21 @@ class IndexManagementJsonView(BasicView):
                 return operation()
 
         return {}
+
+
+#: a push subscription is named by an identifier of the push service
+#: (a UUID): letters, digits and hyphens, nothing a script would read
+#: as code; an account keeps its last few devices
+_NOTIFICATION_ID = re.compile(r'^[0-9A-Za-z-]{8,64}$')
+NOTIFICATION_IDS_MAX = 10
+#: what the guided tour records of its progress
+_TOUR_WORD = re.compile(r'^[\w.-]{0,64}$')
+GUIDE_TOUR_PAGES_MAX = 200
+
+
+def valid_notification_id(value):
+    return isinstance(value, str) and \
+        _NOTIFICATION_ID.match(value) is not None
 
 
 @view_config(name='novaideoapi',
@@ -234,6 +250,13 @@ class NovaideoAPI(IndexManagementJsonView):
         if filter_source is not None and FILTER_SOURCES.get(filter_source, None):
             view_source = FILTER_SOURCES[filter_source](
                 self.context, self.request)
+            try:
+                # the listing is served to whoever may open its page,
+                # not to whoever names it here
+                view_source.validate()
+            except ViewError:
+                return {'body': ''}
+
             result = view_source.update()
             body = result['coordinates'][view_source.coordinates][0]['body']
             return {'body': body}
@@ -508,13 +531,24 @@ class NovaideoAPI(IndexManagementJsonView):
         return result
 
     def update_notification_id(self):
-        user = get_current()
+        """Record the push subscription of this browser on the account
+        of the member. What is kept is an identifier of the push
+        service and nothing else: it is printed in a script of every
+        page of the member (``master.pt``) and was appended as it
+        came, any text, without end."""
+        user = self.request.user
         notif_id = self.params('id')
-        if not hasattr(user, 'notification_ids'):
-            user.notification_ids = PersistentList([])
+        if user is None or self.request.method != 'POST' or \
+           not valid_notification_id(notif_id):
+            return {'ids': []}
 
-        user.notification_ids.append(notif_id)
-        return {'ids': list(user.notification_ids)}
+        kept = [item for item in getattr(user, 'notification_ids', [])
+                if valid_notification_id(item) and item != notif_id]
+        kept = (kept + [notif_id])[-NOTIFICATION_IDS_MAX:]
+        if list(getattr(user, 'notification_ids', [])) != kept:
+            user.notification_ids = PersistentList(kept)
+
+        return {'ids': kept}
 
     def get_entity_popover(self):
         oid_str = self.params('oid')
@@ -687,13 +721,24 @@ class NovaideoAPI(IndexManagementJsonView):
     def update_guide_tour_data(self):
         user = get_current()
         if self.request.user and hasattr(user, 'guide_tour_data'):
+            # the progress of the guided tour: a few short words. What
+            # is anything else is not kept on the account
+            values = [self.params(name) for name in (
+                'guide_state', 'guide', 'page', 'page_state',
+                'guide_value', 'page_value')]
+            if any(value is not None and not _TOUR_WORD.match(str(value))
+                   for value in values):
+                return {}
+
             guide_state = self.params('guide_state')
             if guide_state:
                 user.guide_tour_data['guide_state'] = guide_state
 
             guide = self.params('guide')
             page = self.params('page')
-            if guide is not None and page is not None:
+            if guide is not None and page is not None and \
+               (guide+'_'+page in user.guide_tour_data or
+                    len(user.guide_tour_data) < GUIDE_TOUR_PAGES_MAX):
                 page_state = self.params('page_state')
                 guide_value = self.params('guide_value')
                 page_value = self.params('page_value')

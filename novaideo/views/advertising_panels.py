@@ -77,8 +77,17 @@ class BannerClick(BasicView):
         if not ad_oid:
             return HTTPFound(self.request.resource_url(self.request.root, ''))
 
-        advertisting = get_obj(int(ad_oid))
-        if advertisting:
+        # a published announcement, and nothing else: this view is
+        # open to anybody, and wrote its counter on whatever object
+        # the address named
+        try:
+            advertisting = get_obj(int(ad_oid))
+        except (TypeError, ValueError):
+            advertisting = None
+
+        if advertisting is not None and \
+           IWebAdvertising.providedBy(advertisting) and \
+           'published' in getattr(advertisting, 'state', ()):
             setattr(advertisting, 'click',
                     (getattr(advertisting, 'click', 0)+1))
             url = getattr(advertisting, 'advertisting_url',

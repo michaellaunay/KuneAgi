@@ -12875,3 +12875,43 @@ msgstr "Confirmer par l'authentification unique"
 #: novaideo/views/user_management/templates/display_api_token.pt
 msgid "Identity confirmed by the single sign-on: you can generate the token now."
 msgstr "Identité confirmée par l'authentification unique : vous pouvez générer le jeton maintenant."
+
+#: novaideo/oidc_sso.py
+msgid "An account with this address already exists here. Sign in to it once with its password (the login form lets you reset it), then choose \"Link my account\" to attach it to your identity."
+msgstr "Un compte existe déjà ici avec cette adresse. Connectez-vous-y une fois avec son mot de passe (le formulaire de connexion permet de le réinitialiser), puis choisissez « Lier mon compte » pour le rattacher à votre identité."
+
+#: novaideo/oidc_sso.py
+msgid "To link an account, sign in to it with its password, then choose \"Link my account\" within ten minutes."
+msgstr "Pour lier un compte, connectez-vous-y avec son mot de passe, puis choisissez « Lier mon compte » dans les dix minutes."
+
+#: novaideo/oidc_sso.py
+msgid "Your identity already has an account here: the account you were signed in to was not attached to it."
+msgstr "Votre identité a déjà un compte ici : le compte auquel vous étiez connecté ne lui a pas été rattaché."
+
+#: novaideo/oidc_sso.py
+msgid "The account to link is no longer the one signed in here: nothing was attached."
+msgstr "Le compte à lier n'est plus celui qui est connecté ici : rien n'a été rattaché."
+
+#: novaideo/oidc_sso.py
+msgid "The identity provider did not confirm your identity anew: nothing was attached."
+msgstr "Le fournisseur d'identité n'a pas confirmé de nouveau votre identité : rien n'a été rattaché."
+
+#: novaideo/oidc_sso.py
+msgid "This account is not attached to your ${provider} identity yet."
+msgstr "Ce compte n'est pas encore rattaché à votre identité ${provider}."
+
+#: novaideo/oidc_sso.py
+msgid "Link my account"
+msgstr "Lier mon compte"
+
+#: novaideo/views/user_management/reset_password.py
+msgid "This account signs in through the single sign-on: it has no password here."
+msgstr "Ce compte se connecte par l'authentification unique : il n'a pas de mot de passe ici."
+
+#: novaideo/form_guard.py
+msgid "This form is no longer valid. Reload the page and try again."
+msgstr "Ce formulaire n'est plus valide. Rechargez la page et réessayez."
+
+#: novaideo/views/user_management/templates/display_api_token.pt
+msgid "This account has an API token. Only its holder can read it."
+msgstr "Ce compte a un jeton d'API. Seul son titulaire peut le lire."

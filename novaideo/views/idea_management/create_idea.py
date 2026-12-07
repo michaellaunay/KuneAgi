@@ -31,6 +31,7 @@ from novaideo.content.challenge import Challenge
 from novaideo.content.novaideo_application import NovaIdeoApplication
 from novaideo.views.core import update_anonymous_schemanode, update_challenge_schemanode
 from novaideo import _, log
+from novaideo.core import can_access
 from novaideo.content.keyword import DEFAULT_TREE
 
 
@@ -195,6 +196,10 @@ class CreateIdeaView_Json(BasicView):
             tree = self.params('tree')
             tree = json.loads(tree) if tree else DEFAULT_TREE
             behavior = self.behaviors_instances['Create_an_idea']
+            # the view is handed its actions unvalidated: without
+            # this, anybody created an idea here (ValidationError
+            # when the account may not: nothing is created)
+            behavior.validate(self.context, self.request)
             values = {'title': self.params('title'),
                       'text': self.params('text'),
                       'tree': tree}
@@ -229,6 +234,12 @@ class CreateIdeaView_Json(BasicView):
         try:
             oid = int(self.params('oid'))
             idea = get_obj(oid)
+            # an idea, and one this account may see: the text of any
+            # object was served here to whoever named it
+            if not isinstance(idea, Idea) or \
+               not can_access(get_current(), idea):
+                return {}
+
             data = {'title': idea.title,
                     'oid': str(oid),
                     'body': renderers.render(

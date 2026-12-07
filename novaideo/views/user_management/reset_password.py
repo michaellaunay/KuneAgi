@@ -10,7 +10,7 @@ from pyramid.view import view_config
 from pyramid.httpexceptions import HTTPFound
 
 from substanced.interfaces import IPasswordReset
-from substanced.util import find_service
+from substanced.util import find_service, get_oid
 
 from dace.util import find_catalog
 from dace.processinstance.core import Behavior
@@ -21,7 +21,8 @@ from pontus.schema import Schema
 from pontus.default_behavior import Cancel as DefaultCancel
 
 from novaideo.content.interface import IPerson
-from novaideo import _
+from novaideo import _, log
+from novaideo.oidc_sso import local_login_allowed
 from novaideo.utilities.alerts_utility import alert
 from novaideo.content.novaideo_application import NovaIdeoApplication
 
@@ -48,6 +49,17 @@ class Send(Behavior):
             identifier_index.any([login])
         users = list(query.execute().all())
         user = users[0] if users else None
+        if user is not None and not local_login_allowed(request, user):
+            # bound to the single sign-on: this account has no
+            # password door, and a reset would only make one for the
+            # login forms that do not ask the connector
+            log.info('reset: no password reset for the account %s, '
+                     'bound to the single sign-on', get_oid(user, None))
+            request.sdiapi.flash(_(
+                'This account signs in through the single sign-on: '
+                'it has no password here.'), 'warning')
+            return {}
+
         if user is not None:
             principals = find_service(user, 'principals')
             reset = principals.add_reset(user)

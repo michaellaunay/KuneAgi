@@ -26,6 +26,7 @@ from novaideo.content.processes.ballot_processes.majorityjudgment.behaviors impo
     Vote)
 from novaideo.content.proposal import Proposal
 from novaideo import _, log
+from novaideo.form_guard import oid_of
 from novaideo.widget import InLineWidget, ObjectWidget
 
 
@@ -205,10 +206,10 @@ class VoteFormView(FormView):
 
     def get_description(self, field, cstruct):
         description_template = 'novaideo:views/amendment_management/templates/description_amendments.pt'
-        oid = cstruct[OBJECT_OID]
         current_user = get_current()
         try:
-            subject = get_obj(int(oid))
+            # the reference is sealed in the form (novaideo.form_guard)
+            subject = get_obj(oid_of(cstruct[OBJECT_OID]))
             values = {'amendment': subject,
                       'is_proposal': False,
                       'current_user': current_user,

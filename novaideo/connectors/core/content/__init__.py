@@ -21,7 +21,7 @@ from dace.objectofcollaboration.principal.util import (
 from dace.util import name_chooser, find_catalog, getSite
 from dace.processinstance.core import PROCESS_HISTORY_KEY
 
-from novaideo import my_locale_negotiator
+from novaideo import my_locale_negotiator, log
 from novaideo.content.person import Person
 from novaideo.content.interface import IPerson
 
@@ -61,7 +61,8 @@ def create_user(request, appstruct):
     return None
 
 
-def get_or_create_user(request, appstruct, set_source_data=True):
+def find_user(appstruct):
+    """The account an external identity answers to, or None."""
     user_id = appstruct.get('user_data', {}).get('email', None)
     if not user_id:
         source_data = appstruct.get('source_data', {})
@@ -75,7 +76,11 @@ def get_or_create_user(request, appstruct, set_source_data=True):
     query = object_provides_index.any([IPerson.__identifier__]) &\
         identifier_index.any([user_id])
     users = list(query.execute().all())
-    user = users[0] if users else None
+    return users[0] if users else None
+
+
+def get_or_create_user(request, appstruct, set_source_data=True):
+    user = find_user(appstruct)
     if user is None:
         user = create_user(request, appstruct)
     elif set_source_data:
@@ -85,6 +90,23 @@ def get_or_create_user(request, appstruct, set_source_data=True):
 
 
 def validate_user(context, request, appstruct):
+    # A social connector is a door of its own. Where the Keycloak
+    # connector keeps the door of the site, it opens nothing the
+    # connector would not: no account created beside the gate, and
+    # no way into an account bound to the single sign-on.
+    from novaideo.oidc_sso import (
+        local_login_allowed, other_door_may_create)
+    user = find_user(appstruct)
+    if user is None and not other_door_may_create(request.registry):
+        log.warning('connector: no account is created beside the '
+                    'single sign-on, which keeps the door of the site')
+        return None, False, None
+
+    if user is not None and not local_login_allowed(request, user):
+        log.warning('connector: the account %s signs in through the '
+                    'single sign-on only', get_oid(user, None))
+        return user, False, None
+
     user = get_or_create_user(request, appstruct)
     valid = user and (has_role(user=user, role=('SiteAdmin', )) or
                       'active' in getattr(user, 'state', []))

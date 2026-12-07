@@ -75,9 +75,51 @@
 - Creating a proposal, an amendment or a correction no longer dies
   on ``HTMLParser.unescape`` (gone since Python 3.9) inside
   ``html_diff_wrapper``.
+- A ballot starts in one transaction or not at all: the commits the
+  engine makes while it builds one wait for the end of the request
+  (``engine_commits_deferred``), a start that fails is taken back by
+  a savepoint, timers included, and a write conflict replays the
+  request - on GraphQL too. Nothing removes a ballot any more; the
+  undoing by hand of the previous entries is gone. An application to
+  a working group whose ballot never started can be made again.
+- Behaviour change: a pre-existing local account is no longer handed
+  over to the identity that presents its address
+  (``oidc_sso.adopt_by_email``, ``false`` by default). Its holder
+  links it: one sign-in with its password, then "Link my account"
+  within ten minutes and a fresh authentication at the provider.
+  Attaching an account replaces its password and revokes its API
+  token; an account with more than a member's rights is never
+  adopted. A change of address is followed only when verified.
+- One door for bound accounts, kept on the session: a session the
+  SSO (or the account's API token) did not open is sent to the SSO
+  or refused. No password reset for a bound account; the
+  social-network connectors create no account where
+  ``required_values`` keeps the door.
+- Behaviour change: the site does not start on an ``oidc_sso.*``
+  setting it does not know or cannot read (a typo, a comment after a
+  value, an issuer that is not ``https``), nor on a discovery
+  document that is not the issuer's. Groups are compared whole.
+  New ``oidc_sso.pseudonym_claim``.
+- New ``novaideo.form_guard``: the reference to the object a form
+  edits (``__objectoid__``) is sealed for the member, the form and
+  the field. The form library wrote the posted values on whatever
+  object the browser named - the registration form included.
+- The right to contribute is checked again where an action is run.
+  ``@@correctallitems`` and the JSON creation of an idea validate
+  before they act; voting on a correction takes ``may_vote``.
+- Closed: the contact form no longer writes to addresses it did not
+  offer; ``webservices_finder`` is the administrators' (audit S5);
+  a listing is served to whoever may open its page; a banner click
+  counts on a published announcement only; an API token is shown to
+  its holder only.
+- Cookies are ``HttpOnly``, and ``Secure`` with the new
+  ``novaideo.secure_cookies = true`` (audit S12). Behaviour change:
+  the site does not start on the placeholder secret of the example
+  file, and reports at each start a signing secret shorter than 32
+  characters.
 - French strings for the SSO button and the new messages.
   ``docs/{en,fr}/sso-keycloak.md`` rewritten (Keycloak, KuneAgi and
-  AlirPunkto sides). Suite 203/203 (152+51).
+  AlirPunkto sides). Suite 268/268 (217+51).
 ### pyproject, uv.lock and library upgrade - 2026-12-05
 - Packaging moves to a PEP 621 ``pyproject.toml``; ``uv.lock`` is the
   only source of pins and now locks the git commits of the trio and

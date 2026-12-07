@@ -25,28 +25,6 @@ from .interface import IVote, IBallotType, IReport, IBallot, IBallotBox
 from novaideo import _
 
 
-def run_vote_process(pd, runtime, ballot, context):
-    """Create and start the vote process of a ballot.
-
-    The process knows its ballot BEFORE the runtime knows the process:
-    the engine commits when it creates a process, so whatever is in
-    the runtime must be findable from its ballot, even after an
-    interruption. A failure takes the process back out.
-    """
-    proc = pd()
-    proc.__name__ = proc.id
-    proc.ballot = ballot
-    runtime.addtoproperty('processes', proc)
-    try:
-        proc.defineGraph(pd)
-        proc.execution_context.add_involved_entity('subject', context)
-        proc.execute()
-    except Exception:
-        runtime.delfromproperty('processes', proc)
-        raise
-    return proc
-
-
 DEFAULT_BALLOT_GROUP = {
     'group_id': 'ballotid',
     'group_title': _('Votes'),
@@ -117,7 +95,13 @@ class Referendum(object):
         if context is None:
             context = self.subject
 
-        proc = run_vote_process(pd, runtime, self.report.ballot, context)
+        proc = pd()
+        proc.__name__ = proc.id
+        runtime.addtoproperty('processes', proc)
+        proc.defineGraph(pd)
+        proc.execution_context.add_involved_entity('subject', context)
+        proc.ballot = self.report.ballot
+        proc.execute()
         processes.append(proc)
         return processes
 
@@ -212,7 +196,13 @@ class MajorityJudgment(object):
         if context is None:
             context = self.report.subjects[0].__parent__
 
-        proc = run_vote_process(pd, runtime, self.report.ballot, context)
+        proc = pd()
+        proc.__name__ = proc.id
+        runtime.addtoproperty('processes', proc)
+        proc.defineGraph(pd)
+        proc.execution_context.add_involved_entity('subject', context)
+        proc.ballot = self.report.ballot
+        proc.execute()
         processes.append(proc)
         return processes
 
@@ -336,7 +326,13 @@ class FPTP(object):
         if context is None:
             context = self.report.subjects[0].__parent__
 
-        proc = run_vote_process(pd, runtime, self.report.ballot, context)
+        proc = pd()
+        proc.__name__ = proc.id
+        runtime.addtoproperty('processes', proc)
+        proc.defineGraph(pd)
+        proc.execution_context.add_involved_entity('subject', context)
+        proc.ballot = self.report.ballot
+        proc.execute()
         processes.append(proc)
 
         return processes
@@ -472,7 +468,13 @@ class RangeVoting(object):
         if context is None:
             context = self.report.subjects[0].__parent__
 
-        proc = run_vote_process(pd, runtime, self.report.ballot, context)
+        proc = pd()
+        proc.__name__ = proc.id
+        runtime.addtoproperty('processes', proc)
+        proc.defineGraph(pd)
+        proc.execution_context.add_involved_entity('subject', context)
+        proc.ballot = self.report.ballot
+        proc.execute()
         processes.append(proc)
         return processes
 

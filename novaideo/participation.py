@@ -19,12 +19,26 @@ listed in :data:`READER_ACTIONS` — the default is to refuse, so an
 action added tomorrow is closed to readers until someone decides
 otherwise.
 
+Validating is what the views do before they run an action — when
+they do: the form library hands a view its actions unvalidated and
+runs them without a second look (``pontus.view.ElementaryView``), so
+a view that forgets to validate ran them for anybody. The right to
+contribute is therefore checked a second time where every action is
+RUN (``execute``): a reader is refused there whatever the view did or
+did not do. Only the reader rule is checked again; the roles and the
+state an action requires remain the business of its validation.
+
 The roles are left alone on purpose. ``Member`` is what the
 application reads to show a signed-in account the content reserved to
 members; local roles (``Owner``, ``Participant``, ``Elector``…) record
 what the account did while it could contribute, and must be found
 intact the day the right comes back.
 """
+import contextlib
+import threading
+
+from pyramid.httpexceptions import HTTPForbidden
+
 from dace.objectofcollaboration.principal.util import get_current
 from dace.processinstance.activity import BusinessAction
 
@@ -48,6 +62,29 @@ READER_ACTIONS = frozenset((
 ))
 
 GUARD_MARK = '__participation_guard__'
+EXECUTE_MARK = '__participation_execute_guard__'
+
+
+class ReadOnlyAccount(HTTPForbidden):
+    """An action that writes was run for an account that may only
+    read: the view that ran it did not validate it."""
+
+
+_site = threading.local()
+
+
+@contextlib.contextmanager
+def site_acts():
+    """What runs inside is done by the site itself, whoever's request
+    it happens in: the ballots it takes up when a Cooperator signs in
+    are not that member's actions, still less those of the account
+    the browser was signed in with before."""
+    depth = getattr(_site, 'depth', 0)
+    _site.depth = depth + 1
+    try:
+        yield
+    finally:
+        _site.depth = depth
 
 
 def reader_may_run(action_class):
@@ -79,6 +116,20 @@ def _guarded(original):
     return processsecurity_validation
 
 
+def _execution_guarded(original):
+    def execute(self, context, request, appstruct, **kw):
+        if not getattr(_site, 'depth', 0) and not can_participate():
+            log.warning(
+                'participation: %s refused to a read-only account at '
+                'its execution (%s did not validate it)',
+                type(self).__name__, getattr(request, 'path', '?'))
+            raise ReadOnlyAccount()
+        return original(self, context, request, appstruct, **kw)
+
+    setattr(execute, EXECUTE_MARK, original)
+    return execute
+
+
 def _all_subclasses(cls, seen=None):
     seen = set() if seen is None else seen
     for sub in cls.__subclasses__():
@@ -89,7 +140,8 @@ def _all_subclasses(cls, seen=None):
 
 
 def guard_actions():
-    """Wrap the security check of every action of the application.
+    """Wrap the security check of every action of the application,
+    and its execution.
 
     Idempotent. Returns the number of actions newly guarded.
     """
@@ -103,12 +155,18 @@ def guard_actions():
         current = getattr(cls, 'processsecurity_validation', NotImplemented)
         current = getattr(current, '__func__', current)
         guarded = hasattr(current, GUARD_MARK)
+        execute = cls.execute
+        run_guarded = hasattr(execute, EXECUTE_MARK)
         if reader_may_run(cls):
             if guarded:
                 # inherited from a guarded parent: back to the original
                 cls.processsecurity_validation = getattr(
                     current, GUARD_MARK)
+            if run_guarded:
+                cls.execute = getattr(execute, EXECUTE_MARK)
             continue
+        if not run_guarded:
+            cls.execute = _execution_guarded(execute)
         if not guarded:
             cls.processsecurity_validation = _guarded(current)
             count += 1

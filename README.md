@@ -6,7 +6,7 @@
 stack rebuilds from scratch and its certified suite stays green — and
 the same working tree now runs on **Python 3.12** (phase 3, milestones
 M0→M5 complete, including a migration rehearsal on a real production
-copy). The suite has since grown from 29 to **203 tests** through a
+copy). The suite has since grown from 29 to **268 tests** through a
 characterisation campaign that pinned the five process families of the
 platform's social contract (question, person, invitation, registration,
 report/moderation), then conducted BOTH moderation ballots to their

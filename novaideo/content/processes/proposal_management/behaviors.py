@@ -1415,6 +1415,18 @@ def participate_roles_validation(process, context):
         not working_group.is_member(user)
 
 
+def participation_under_vote(context, user):
+    """Is the application of this member to the working group being
+    voted? The ballot process lives on the proposal as long as the
+    vote lasts, and names the applicant (the member or their mask)."""
+    candidates = [c for c in (user, getattr(user, 'mask', None))
+                  if c is not None]
+    return any(
+        getattr(ballot, 'id', None) == 'proposalparticipation' and
+        any(getattr(ballot, 'participant', None) is c for c in candidates)
+        for ballot in getattr(context, 'ballot_processes', None) or ())
+
+
 def participate_processsecurity_validation(process, context):
     root = getSite()
     user = get_current()
@@ -1424,8 +1436,14 @@ def participate_processsecurity_validation(process, context):
         if hasattr(user, 'get_wg_participations') else []
     wgs = user.get_active_working_groups(user) \
         if hasattr(user, 'get_active_working_groups') else []
+    # an applicant whose vote is under way waits for it. One left on
+    # the list with no vote (a ballot that never started) may apply
+    # again: nothing else would ever take the application up
+    applying = working_group and \
+        working_group.in_wating_list_participation(user) and \
+        participation_under_vote(context, user)
     if not working_group or working_group.in_wating_list(user) or \
-            working_group.in_wating_list_participation(user) or \
+            applying or \
             len(wgs) + len(participations) >= root.participations_maxi or \
             not global_user_processsecurity():
         return False
@@ -1584,18 +1602,28 @@ class Participate(InfiniteCardinality):
             if not moderators:
                 accept_participation(context, request, member, root)
             else:
-                working_group.addtoproperty(
-                    'wating_list_participation', member)
-
                 def before_start(b_proc):
                     b_proc.participant = member
 
+                # the ballot first: if it does not start
+                # (BallotNotStarted), nothing is left of the
+                # application and the member can apply again
                 start_ballot(
                     context, member, request, root,
                     moderators, 'proposalparticipation',
                     before_start=before_start,
                     initiator=member,
                     subjects=[member])
+                # an application left over from a ballot that never
+                # started is replaced by this one
+                stale = working_group.\
+                    get_member_in_wating_list_participation(user)
+                if stale is not None and stale is not member:
+                    working_group.delfromproperty(
+                        'wating_list_participation', stale)
+                if stale is not member:
+                    working_group.addtoproperty(
+                        'wating_list_participation', member)
                 alert_data = get_ballot_alert_data(
                     context, request, root, moderators)
                 alert('internal', [root], [member],
@@ -1635,7 +1663,9 @@ def exclude_processsecurity_validation(process, context):
                         (not b.is_finished or b.decision_is_valide)]
     members = [m for m in context.working_group.members
                if m not in member_exclusion]
+    # a vote nobody may cast decides nothing
     return len(members) > 1 and \
+        bool(eligible_electors(working_group.members)) and \
         global_user_processsecurity()
 
 

@@ -814,3 +814,29 @@ English version: [`../en/worklog.md`](../en/worklog.md).
   La notation des membres demande le droit de vote. Une soumission
   antérieure à la mise à jour n'inscrit pas de votes initiaux. Suite
   203/203 (152 + 51) ; bout en bout 61/61.
+- **Neuvième contre-audit du connecteur : une seule transaction
+  (07/12/2026).** Trois constats confirmés (une soumission dupliquée
+  par une connexion pendant le démarrage de son scrutin, un vote
+  effacé par une erreur de lecture passagère, une demande
+  d'admission à un groupe de travail restée sans scrutin). Un
+  scrutin est désormais construit en une seule transaction : les
+  validations du moteur attendent la fin de la requête, un démarrage
+  raté est repris par un point de sauvegarde, un conflit fait
+  rejouer la requête. Le défaire-à-la-main des trois passes
+  précédentes est retiré ; plus rien ne retire un scrutin.
+- **Audit propre : ce sur quoi le connecteur repose (07/12/2026).**
+  Vingt constats, audit §5.21. Sur le site : l'objet qu'un
+  formulaire modifie était désigné par le navigateur (pontus) — la
+  référence est désormais scellée (`novaideo/form_guard.py`) ; des
+  actions exécutées par des vues qui ne les validaient pas ; un
+  formulaire de contact qui relayait du courriel ; un export, une
+  liste et un jeton d'API servis à qui ne devait pas les lire ; des
+  témoins lisibles par les scripts ; un site qui démarrait sur le
+  secret du fichier d'exemple. Sur le connecteur : un compte
+  préexistant n'est plus remis sur la foi de son adresse — son
+  titulaire le lie, avec une preuve de l'instant des deux côtés ; un
+  compte lié est ouvert par le SSO et par rien d'autre ; un réglage
+  illisible arrête le démarrage. À faire hors de ce dépôt : le
+  correctif dans pontus, la confirmation d'adresse d'AlirPunkto, les
+  secrets gardés dans les ini versionnés. Suite 268/268 (217 + 51) ;
+  bout en bout 81/81.

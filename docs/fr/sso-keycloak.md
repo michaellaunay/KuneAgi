@@ -71,8 +71,8 @@ exige une preuve Keycloak fraîche**, quel que soit le chemin :
 
 - un **compte local jamais lié au SSO** (compte historique,
   inscription locale si elle est ouverte, invitation) est lui aussi
-  lecteur, jusqu'à ce que son titulaire entre par le bouton SSO en
-  Coopérateur — son compte est alors repris (voir *Identité*) ;
+  lecteur, jusqu'à ce que son titulaire le lie à son identité de
+  Coopérateur (voir *Un membre qui avait déjà un compte*) ;
 - une **session ouverte** ou un **jeton d'API** suit le statut du
   compte, pas celui du jour où il a été ouvert ;
 - les **administrateurs du site** (`SiteAdmin`) sont exemptés.
@@ -106,24 +106,39 @@ Deux réglages portent les deux niveaux :
    scopes → kuneagi-dedicated → Add mapper → Group Membership*) :
    *Token Claim Name* = `groups`, *Add to userinfo* activé (ID token
    ou access token conviennent aussi : le connecteur lit les trois).
-   *Full group path* peut rester activé : `/cooperatorsGroup` et
-   `cooperatorsGroup` sont reconnus tous deux. Le jeton doit porter
+   *Full group path* peut rester activé : un groupe de premier
+   niveau arrive alors sous la forme `/cooperatorsGroup` et est
+   reconnu comme `cooperatorsGroup`. La valeur est comparée en
+   entier : un groupe placé plus bas dans l'arbre
+   (`/guests/cooperatorsGroup`) est un autre groupe, à écrire en
+   entier dans le ini si c'est lui qu'on vise. Le jeton doit porter
    **les deux** groupes (`communityMembersGroup` et
-   `cooperatorsGroup`) : ne pas filtrer le mapper. Les groupes eux-mêmes
-   viennent de l'annuaire par le mapper de groupes de la fédération
-   LDAP, celui qu'utilisent déjà les autres applications.
-2. **L'adresse de courriel tenue pour vérifiée** : dans la fédération
-   LDAP, activer *Trust Email* (AlirPunkto a vérifié l'adresse à
-   l'inscription). Ce n'est requis que pour **reprendre un compte
-   KuneAgi préexistant** de même adresse ; les nouveaux comptes n'en
-   dépendent pas. Sans lui, les membres historiques ne retrouvent
-   pas leur compte, et restent donc lecteurs.
+   `cooperatorsGroup`) : ne pas filtrer le mapper. Les groupes
+   eux-mêmes viennent de l'annuaire par le mapper de groupes de la
+   fédération LDAP, celui qu'utilisent déjà les autres applications.
+2. **L'adresse de courriel, et le fait que Keycloak la tienne pour
+   vérifiée** : dans la fédération LDAP, *Trust Email* fait annoncer
+   par Keycloak toute adresse de l'annuaire comme vérifiée. KuneAgi
+   n'en dépend plus pour rendre son compte à un membre historique
+   (il le lie lui-même, voir *Un membre qui avait déjà un compte*) ;
+   il ne lit `email_verified` que pour suivre un changement
+   d'adresse. Savoir ce que l'interrupteur affirme avant de
+   l'activer : AlirPunkto confirme une nouvelle adresse par un
+   message envoyé à l'adresse **d'avant**, si bien que l'annuaire
+   peut porter une adresse dont le membre n'a jamais prouvé la
+   maîtrise — c'est pourquoi un compte n'est pas remis ici sur la
+   foi de son adresse (`adopt_by_email`, désactivé).
 
 Avec des membres AlirPunkto fédérés depuis LDAP, le
 `preferred_username` de Keycloak est le **pseudonyme** du membre (le
 `cn` LDAP écrit par AlirPunkto) : KuneAgi le reprend, et le membre
-garde le même nom public dans les deux applications. Une adresse de
-courriel est requise — les comptes qui n'en ont pas sont refusés.
+garde le même nom public dans les deux applications — sauf si
+quelqu'un répond déjà ici à ce nom (un pseudonyme ou une adresse
+avec lesquels on se connecte) : le compte est alors créé sans
+pseudonyme, sous le prénom et le nom du membre.
+`oidc_sso.pseudonym_claim` désigne une autre revendication, ou
+`none`. Une adresse de courriel est requise — les comptes qui n'en
+ont pas sont refusés.
 
 Fraîcheur : Keycloak reflète l'annuaire paresseusement. AlirPunkto
 lui demande une synchronisation à chaque écriture qui change un
@@ -146,16 +161,27 @@ Ajouter à la section `[app:main]` **des deux** ini de déploiement
     oidc_sso.denied_url = https://<votre-alirpunkto>/
     oidc_sso.button_title = Cosmopolitical
 
+Une ligne porte un réglage et rien après sa valeur : un fichier ini
+n'a pas de commentaire en fin de ligne (`required_values =
+communityMembersGroup # membres` ferait de `#` et de `membres` deux
+groupes de plus). **Le site refuse de démarrer** sur une clé
+`oidc_sso.*` qu'il ne connaît pas, sur une valeur qu'il ne sait pas
+lire, sur une ou deux des trois clés requises, ou sur un niveau
+renseigné alors que le connecteur ne l'est pas : le message nomme le
+réglage. Une faute de frappe ne laisse plus une porte ouverte.
+
 | Clé | Défaut | Rôle |
 |---|---|---|
-| `issuer`, `client_id`, `client_secret` | — | les trois requises ; sans elles le greffon est inerte |
+| `issuer`, `client_id`, `client_secret` | — | les trois requises ; sans elles le greffon est inerte. L'émetteur est une adresse `https` (`http` seulement pour un fournisseur sur la machine même) |
 | `required_claim` | `groups` | revendication lue ; un chemin pointé (`realm_access.roles`) descend dans les rôles |
-| `required_values` | (vide : porte ouverte) | qui peut se connecter et lire ; valeurs séparées par des virgules ou des espaces, une seule suffit |
+| `required_values` | (vide : porte ouverte) | qui peut se connecter et lire ; valeurs séparées par des virgules ou des espaces, une seule suffit ; la valeur est comparée en entier (voir *Côté Keycloak*) |
 | `participant_values` | (vide : tous contribuent) | qui peut contribuer ; même syntaxe, même revendication |
 | `local_participation` | `false` | rend le droit de contribuer aux comptes locaux non liés (transition) |
 | `denied_url` | — | adresse ajoutée au message de refus et au bandeau du lecteur (où devenir membre, Coopérateur, où régulariser) |
 | `recheck_after` | `86400` | durée de validité d'une preuve, en secondes ; `0` = illimitée |
-| `require_verified_email` | `true` | exige `email_verified` pour reprendre un compte préexistant |
+| `adopt_by_email` | `false` | remet un compte préexistant à l'identité qui présente son adresse (voir *Un membre qui avait déjà un compte*) ; désactivé, son titulaire le lie |
+| `require_verified_email` | `true` | exige `email_verified` pour suivre un changement d'adresse, et pour reprendre un compte là où `adopt_by_email` est actif |
+| `pseudonym_claim` | `preferred_username` | revendication qui donne son nom public à un nouveau compte ; `none` : pas de pseudonyme |
 | `local_login` | `false` | laisse le formulaire à mot de passe aux comptes liés au SSO |
 | `provision` | `true` | crée le compte à la première venue |
 | `button_title` | `Keycloak` | libellé du bouton de la page de connexion |
@@ -166,6 +192,19 @@ Non configuré, le greffon est inerte : aucune route, aucun bouton,
 rien ne change. Configuré, la page de connexion gagne un bouton
 « Se connecter avec … » et deux routes anonymes s'éveillent :
 `/oidcsso/login` et `/oidcsso/callback`.
+
+Deux réglages du site lui-même, dans la même section, portent tout
+ce qui précède :
+
+- `novaideo.secure_cookies = true` tient les témoins de session et
+  d'authentification à l'écart du HTTP en clair — à poser partout où
+  le site est servi en HTTPS. Dans tous les cas, aucun des deux n'est
+  lisible par un script de la page.
+- `novaideo.secret` et `substanced.secret` signent ces témoins : qui
+  les connaît se connecte sous n'importe quel nom. Le site ne démarre
+  pas sur le `CHANGE-ME` du fichier d'exemple, et signale à chaque
+  démarrage un secret de moins de 32 caractères. Générer chacun par
+  `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`.
 
 ## Côté AlirPunkto
 
@@ -185,9 +224,13 @@ décide ensuite de ce que le compte peut faire.
 ## Ce que fait une connexion
 
 1. **Aller-retour** : `state` anti-CSRF, `nonce` anti-rejeu et
-   vérificateur PKCE à usage unique, valables dix minutes.
+   vérificateur PKCE à usage unique, valables dix minutes. Chaque
+   onglet a le sien (trois à la fois au plus) ; un lien fabriqué par
+   un tiers n'en défait aucun.
 2. **Validation** : revendications du jeton d'identité (`iss`,
-   `aud`, `exp`, `nonce`), sujet recoupé avec le point UserInfo.
+   `aud`, `exp`, `nonce`), sujet recoupé avec le point UserInfo. Les
+   adresses du fournisseur viennent de son document de découverte,
+   qui doit être celui de l'émetteur et désigner des points `https`.
 3. **Statut d'abord** : dès que les groupes sont connus, un droit
    que Keycloak n'atteste plus (lire, contribuer) est retiré du
    compte déjà lié — avant tout autre contrôle, de sorte qu'une
@@ -197,29 +240,100 @@ décide ensuite de ce que le compte peut faire.
    session de ce navigateur est fermée.
 4. **Identité** : le compte est retrouvé par le **sujet OpenID
    Connect** (`sub`), mémorisé sur la Personne. Un changement
-   d'adresse dans AlirPunkto est donc suivi (l'adresse KuneAgi est
-   mise à jour) au lieu de créer un doublon. À défaut, un compte
-   préexistant de même adresse est repris, une seule fois, si
-   l'adresse est vérifiée. La correspondance porte sur le **champ
-   courriel** des comptes, casse ignorée, et doit être **unique** :
-   un pseudonyme qui aurait la forme de l'adresse ne compte pas, et
-   si deux comptes portent l'adresse aucun n'est repris (la connexion
-   est refusée, à l'administrateur de fusionner). Une adresse déjà
-   liée à une autre identité est refusée. Un compte déjà lié est
+   d'adresse dans AlirPunkto est suivi (l'adresse KuneAgi est mise à
+   jour) quand Keycloak tient la nouvelle adresse pour vérifiée et
+   qu'aucun autre compte ne la porte ici. Un sujet rencontré pour la
+   première fois, dont l'adresse est celle d'un **compte
+   préexistant**, ne reçoit pas ce compte : la connexion est
+   refusée, le membre est invité à le lier (section suivante), et
+   aucun second compte n'est créé. La correspondance porte sur le
+   **champ courriel** des comptes, casse ignorée : un pseudonyme qui
+   aurait la forme de l'adresse ne compte pas. Si deux comptes
+   portent l'adresse, ou si le compte est déjà lié à une autre
+   identité, la connexion est refusée aussi. Un compte déjà lié est
    reconnu même si la réponse ne porte pas d'adresse ; une première
-   venue sans adresse est refusée. Sinon le compte est créé exactement comme
-   le ferait `ConfirmRegistration` : sous `principals['users']`,
-   nommage pseudonyme-d'abord, rôles `Member` et `Owner` de
-   lui-même, état `active`, mot de passe local aléatoire.
+   venue sans adresse est refusée. Sinon le compte est créé
+   exactement comme le ferait `ConfirmRegistration` : sous
+   `principals['users']`, nommage pseudonyme-d'abord, rôles `Member`
+   et `Owner` de lui-même, état `active`, mot de passe local
+   aléatoire — dans une langue que le site parle (la revendication
+   `locale`, sinon celle du navigateur, sinon celle du site).
 5. **Statut** : le droit de contribuer constaté est inscrit sur le
    compte, avec la date de la preuve. Il vaut dès cet instant pour
    toutes les sessions du compte, dans les deux sens.
 6. **Connexion** : comme le formulaire, avec retour à la page
-   demandée — jamais hors du site.
+   demandée — jamais hors du site. La session du navigateur est
+   marquée comme ouverte par le SSO pour ce compte (voir *Une seule
+   porte pour les comptes liés*).
 
 Les membres désactivés par un administrateur le restent : le SSO
 respecte la même porte que le formulaire (état `active` ou
 `SiteAdmin`).
+
+## Un membre qui avait déjà un compte
+
+Un membre historique a un compte KuneAgi, avec un mot de passe. Sa
+première connexion par le SSO est refusée, avec un message qui dit
+quoi faire :
+
+1. se connecter **une fois avec le mot de passe** du compte (le
+   formulaire de connexion peut en envoyer un nouveau par courriel) ;
+2. choisir **« Lier mon compte »** dans le bandeau affiché après
+   cette connexion, dans les dix minutes ;
+3. s'authentifier chez Keycloak, qui le redemande même si une
+   session y est ouverte.
+
+De retour sur KuneAgi, le compte est le sien sous le SSO : mêmes
+contributions, mêmes rôles, et le statut que Keycloak donne à
+l'identité. Ce que le lien change sur le compte :
+
+- son **mot de passe est remplacé** par un mot de passe aléatoire et
+  son **jeton d'API est révoqué** (un administrateur du site garde
+  son mot de passe, comme tout compte là où `local_login = true` :
+  voir *Une seule porte pour les comptes liés*) ;
+- son adresse suit celle du fournisseur, si elle est vérifiée et
+  libre ;
+- il ne se connecte plus, dès lors, que par le SSO.
+
+Ce qui est contrôlé : le membre détient le compte (son mot de passe,
+donné dans cette session du navigateur moins de dix minutes plus
+tôt) et détient l'identité (une authentification chez Keycloak
+postérieure à la demande, `auth_time`, comme pour un jeton d'API).
+Le lien est refusé — et rien n'est modifié — si l'identité a déjà un
+compte ici (deux comptes ne sont pas fusionnés), si le navigateur
+n'est plus connecté au compte qui a fait la demande, ou si Keycloak
+s'est contenté de se souvenir d'une session. Un lien qui ne peut pas
+être honoré ne se rabat jamais sur une connexion ordinaire, qui
+créerait un second compte.
+
+**Pourquoi pas sur la foi de l'adresse.** Remettre un compte à qui
+présente son adresse, c'est croire le fournisseur sur cette adresse
+— et, à travers lui, toute application qui peut l'y écrire.
+`oidc_sso.adopt_by_email = true` rétablit ce comportement :
+l'adresse doit être vérifiée et portée par un seul compte, et ce
+compte ne doit pas détenir plus que les droits d'un membre
+(administrateurs, modérateurs, examinateurs lient toujours) ; le
+compte repris perd son mot de passe et son jeton comme ci-dessus. Ne
+l'activer que là où toute adresse du fournisseur est vérifiée par un
+message envoyé **à cette adresse**, ce qu'AlirPunkto ne fait pas
+aujourd'hui pour un changement d'adresse. Un avertissement le
+rappelle à chaque démarrage.
+
+**Si les identités sont renumérotées** chez le fournisseur (realm
+reconstruit, annuaire fédéré de nouveau), les sujets changent et les
+comptes liés ne sont plus reconnus : le membre est refusé, son
+adresse étant déjà liée à une autre identité. Un administrateur du
+site détache le compte, depuis `pshell` :
+
+    >>> request.root = root
+    >>> from novaideo import oidc_sso
+    >>> person = oidc_sso.find_person_by_email('membre@example.org')
+    >>> oidc_sso.unbind_subject(root, person)
+    >>> import transaction; transaction.commit()
+
+Le compte redevient un compte local, sans mot de passe ni jeton :
+son titulaire demande un mot de passe par courriel, se connecte et
+le lie.
 
 ## Une seule porte pour les comptes liés
 
@@ -227,9 +341,24 @@ Un compte lié au SSO ne passe plus par un mot de passe, ni sur le
 formulaire web ni sur la connexion JSON de l'API (`@@json_login`) :
 sans cela, une réinitialisation de mot de passe par courriel
 contournerait Keycloak. Le formulaire le refuse en désignant le
-bouton. Les administrateurs du site (`SiteAdmin`) gardent le
-formulaire — aucun verrouillage si Keycloak tombe.
+bouton, et aucun message de réinitialisation n'est envoyé pour lui.
+Les administrateurs du site (`SiteAdmin`) gardent le formulaire —
+aucun verrouillage si Keycloak tombe.
 `oidc_sso.local_login = true` rouvre le mot de passe à tous.
+
+La règle est tenue sur la session elle-même, quoi qui l'ait
+ouverte : une session de navigateur d'un compte lié qui n'a pas été
+ouverte par le SSO (ou par le jeton d'API du compte) — le formulaire
+de connexion de l'interface d'administration, un connecteur de
+réseau social, un mot de passe d'avant le lien — est renvoyée par le
+SSO à son premier chargement de page, et refusée pour tout le reste.
+De même, les connecteurs de réseaux sociaux ne créent plus de compte
+quand `required_values` tient la porte, et n'ouvrent pas un compte
+lié.
+
+Une session restée inactive plus longtemps que la durée de session
+du site (sept heures) repasse par le SSO de la même façon, sans rien
+voir tant que la session Keycloak dure.
 
 ## Durée d'une preuve
 
@@ -250,7 +379,9 @@ et chaque jeton à sa requête suivante, même avec
 `recheck_after = 0`. Le délai ne borne que
 le cas où le membre ne repasse jamais par Keycloak. Les
 administrateurs et les comptes locaux ne sont pas concernés par le
-renvoi.
+renvoi. Le délai s'applique dès que l'un des deux niveaux est
+restreint — avec une porte et pas de second niveau aussi : un membre
+parti ne continue pas d'écrire par envois de formulaire.
 
 Le délai par défaut, un jour, correspond au balayage quotidien
 d'AlirPunkto ; le raccourcir resserre la fenêtre au prix
@@ -281,6 +412,11 @@ de passe reste alors proposé en plus) :
   la confirmation en cours.
 
 Les comptes locaux gardent la saisie du mot de passe.
+
+Un jeton, c'est le compte : la page ne le montre qu'**à son
+titulaire**. Un administrateur du site qui ouvre la page d'un membre
+y lit qu'un jeton existe, pas le jeton. Lier ou reprendre un compte
+révoque le jeton qu'il avait.
 
 L'en-tête `X-Api-Key` est vérifié par GraphQL dès qu'il est
 présenté, site public ou non : il désigne le compte pour lequel
@@ -314,11 +450,13 @@ par le bouton SSO pour la retrouver.
 
 La règle vaut pour **tous les scrutins**, pas seulement ceux à
 tirage au sort : le collège d'un groupe de travail (admission,
-exclusion, publication, amendements) ne retient que ses membres
-Coopérateurs, et le vote lui-même est refusé à qui ne l'est pas ou
-plus, administrateur du site compris. Une demande d'admission à un
-groupe dont aucun membre ne peut voter est acceptée, comme pour un
-groupe vide. L'auteur qui publie sa proposition garde ce droit sans
+exclusion, publication, amendements, corrections) ne retient que ses
+membres Coopérateurs, et le vote lui-même est refusé à qui ne l'est
+pas ou plus, administrateur du site compris. Une demande d'admission
+à un groupe dont aucun membre ne peut voter est acceptée, comme pour
+un groupe vide ; celle dont le scrutin ne peut pas démarrer n'est
+pas conservée, et le membre la redépose. L'auteur qui publie sa
+proposition garde ce droit sans
 être Coopérateur (un administrateur du site, par exemple), mais ses
 deux votes initiaux — durée du cycle, publication — ne sont inscrits
 dans les urnes que s'il peut voter. Il en va de même de la notation
@@ -354,19 +492,25 @@ en attente retente aussi le tirage. Chaque mise en attente est
 consignée dans le journal de l'application (`moderation: no elector
 available…`).
 
-Un dossier est inscrit dans la file **avant** le démarrage de son
-scrutin et n'en sort qu'une fois le scrutin démarré. Si le démarrage
-échoue — même avec des électeurs disponibles —, ce qui avait été
-créé est défait (urne, processus, rôle des électeurs désignés pour
-ce scrutin seulement) et le dossier attend la connexion suivante
-(`moderation: the ballot … could not start`).
+**Un scrutin démarre en une transaction ou pas du tout.** Ce que
+le moteur écrit en cours de route est retenu jusqu'à ce que le
+scrutin soit complet : il n'y a donc jamais de scrutin à moitié
+construit à retrouver, à finir ou à nettoyer. Si le démarrage échoue
+— même avec des électeurs disponibles — ou si le serveur s'arrête
+au milieu, il n'en reste rien et le dossier attend simplement encore
+(`moderation: the ballot … could not start`). Un dossier n'est
+inscrit dans la file que lorsqu'il doit attendre, dans la
+transaction qui le laisse en attente ; il en sort dans la
+transaction qui démarre son scrutin, ou lorsqu'il n'attend plus
+(décidé par un modérateur, supprimé). Rien ne retire jamais un
+scrutin : un vote déjà déposé n'est pas perdu par une reprise.
 
-Si le serveur est arrêté pendant le démarrage, il peut rester un
-scrutin où personne ne peut voter (pas d'urne, ou pas de processus
-de vote). Un dossier ne quitte donc la file que si son scrutin est
-**utilisable** ; sinon ce reste est retiré à la connexion suivante
-(`moderation: removing the unusable … ballot`) et le scrutin est
-relancé.
+Deux requêtes qui traitent le même dossier en même temps — deux
+connexions qui le reprennent, une connexion et un modérateur qui le
+décide, une soumission rejouée après un conflit — écrivent les mêmes
+objets : le stockage refuse la seconde, qui est rejouée et voit ce
+que la première a fait. Une soumission n'est pas dupliquée, un
+dossier ne reçoit pas deux urnes.
 
 Entre-temps, les recours existants restent ouverts : un modérateur
 peut archiver une idée soumise, un administrateur du site supprimer
@@ -385,7 +529,32 @@ avec authentification du client — le seul flux où OpenID Connect
 Core (§3.1.3.7.6) permet au canal TLS de tenir lieu de vérification
 locale de signature ; sa signature n'est pas vérifiée localement.
 `verify_tls = false` annule cette justification (un avertissement le
-dit au démarrage). Garder le secret client hors du dépôt.
+dit au démarrage). Pour la même raison, le document de découverte
+doit être celui de l'émetteur (l'`issuer` qu'il annonce est celui
+qui est configuré) et ses trois points des adresses `https` : sinon
+la connexion est refusée et le document n'est pas conservé. Garder
+le secret client hors du dépôt.
+
+**Formulaires.** La bibliothèque de formulaires croyait le champ
+caché qui désigne l'objet qu'un formulaire modifie
+(`__objectoid__`) : quiconque pouvait envoyer un formulaire — celui
+d'inscription est ouvert à tous — pouvait en faire écrire les
+valeurs sur n'importe quel objet du site, l'adresse et le mot de
+passe d'un autre membre compris. KuneAgi scelle cette référence
+(`novaideo/form_guard.py`) : elle est signée pour le membre, pour le
+formulaire (sa vue, et l'objet sur lequel porte cette vue) et pour
+le champ, et un formulaire qui revient avec toute autre référence
+est refusé (« Ce formulaire n'est plus valide »), avant que rien ne
+soit lu ni écrit. Le vrai correctif relève du fork `pontus`, où
+l'objet modifié devrait être choisi par le serveur.
+
+**Actions.** Le droit de contribuer est contrôlé là où les actions
+sont validées et, une seconde fois, là où elles sont exécutées : une
+vue qui ne valide pas n'exécute plus une action pour un lecteur.
+
+**Témoins.** Voir *Côté KuneAgi*. Le témoin de session reste
+sérialisé avec pickle (Pyramid 1.x) : il est exactement aussi sûr
+que `novaideo.secret` est secret (audit de décembre 2026, §4, S1).
 
 ## Limites actuelles
 
@@ -396,7 +565,20 @@ dit au démarrage). Garder le secret client hors du dépôt.
   par un administrateur du site. Un modérateur doit être Coopérateur
   pour exercer.
 - Un lecteur ne modifie pas son profil KuneAgi et ne tient pas de
-  favoris : lecture stricte.
+  favoris : lecture stricte. Un lecteur écrit encore quelques
+  marques qui ne concernent que son propre compte : alertes et
+  commentaires lus, avancement de la visite guidée, abonnement de
+  son navigateur aux notifications.
+- La preuve est celle du compte, pas de la session : une session de
+  navigateur repasse par Keycloak quand la preuve de son compte
+  expire, ou après sept heures d'inactivité — pas à intervalles qui
+  lui seraient propres.
+- L'amorçage d'AlirPunkto range son compte administrateur dans les
+  deux groupes : sur KuneAgi ce compte est un Coopérateur comme un
+  autre, et ne reçoit aucun rôle KuneAgi.
+- Détacher un compte dont l'identité a été renumérotée (voir *Un
+  membre qui avait déjà un compte*) n'a pas d'écran : cela se fait
+  depuis `pshell`, un compte à la fois.
 - Les traitements automatiques (échéances, clôture des scrutins)
   continuent pour les contenus d'un membre devenu lecteur ; lui-même
   n'y vote plus. Un électeur déjà désigné qui devient lecteur, ou un
@@ -409,7 +591,8 @@ dit au démarrage). Garder le secret client hors du dépôt.
   Coopérateur, ses propres contenus modérés ne sortiront pas de
   l'attente.
 - Le pseudonyme et le nom sont repris à la création du compte et ne
-  sont pas resynchronisés ensuite ; l'adresse l'est.
+  sont pas resynchronisés ensuite ; l'adresse l'est, si elle est
+  vérifiée.
 - Un changement de statut qu'aucune connexion ne vient constater
   n'est appliqué qu'à l'expiration de la preuve (`recheck_after`),
   et dépend de la fraîcheur de Keycloak.

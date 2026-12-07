@@ -9,6 +9,7 @@ from io import StringIO, BytesIO
 import csv
 import colander
 import transaction
+from transaction.interfaces import TransientError
 import uuid
 import datetime
 import pytz
@@ -51,7 +52,7 @@ from novaideo.content.person import (
     DEADLINE_QUIT_REQUEST, QuitRequest)
 from novaideo.utilities.util import (
     to_localized_time, gen_random_token, connect)
-from novaideo import _, nothing, my_locale_negotiator
+from novaideo import _, nothing, my_locale_negotiator, log
 from novaideo.core import (
     access_action, serialize_roles, PrivateChannel)
 from novaideo.views.filter import (
@@ -64,7 +65,7 @@ from novaideo.content.processes import (
     global_user_processsecurity, access_user_processsecurity)
 from novaideo.role import get_authorized_roles
 from novaideo.content.processes.content_ballot_management import (
-    ballot_result, close_ballot,
+    ballot_result, close_ballot, all_or_nothing,
     ELECTORS_NB, start_ballot, remove_ballot_processes, get_ballot_alert_data)
 from novaideo.moderation_hold import start_or_hold
 from novaideo.content.processes.content_ballot_management.behaviors import (
@@ -736,8 +737,20 @@ def start_registration_moderation(preregistration, request, root):
     nb_days_deadline = date_send_id_data_obj['nb_days_deadline'] - 1
     report.date_send_id_data = date_send_id_data_obj['date_deadline']
     if nb_days_deadline >= 1:
-        start_registration_alert(
-            preregistration, ballot_proc, alert_data, date_send_id_data_obj['date_deadline'])
+        try:
+            with all_or_nothing():
+                start_registration_alert(
+                    preregistration, ballot_proc, alert_data,
+                    date_send_id_data_obj['date_deadline'])
+        except TransientError:
+            raise
+        except Exception:
+            # the ballot is started and the electors can vote: a
+            # reminder that cannot be armed is not worth it, and
+            # nothing of it is left half built
+            log.exception(
+                'registration: the reminder of the ballot on %s '
+                'could not be armed', get_oid(preregistration, None))
 
     alert_user(request, preregistration, alert_data)
     return True

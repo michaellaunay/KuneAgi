@@ -13,8 +13,18 @@ zodbconn.uri = file://%(here)s/../var/filestorage/Data.fs?blobstorage_dir=%(here
 # traversal and substanced's groupfinder needs request.context.
 tm.annotate_user = false
 
+# The two secrets sign the cookies that say who a browser is: whoever
+# knows one signs in as any member, administrators included. One long
+# random value EACH, kept out of any repository — the site does not
+# start on CHANGE-ME and reports a value shorter than 32 characters:
+#   python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 substanced.secret = CHANGE-ME
 novaideo.secret = CHANGE-ME
+# The site is served over HTTPS: the cookies of a signed-in member
+# never travel in clear (false, or no line at all, only for an
+# instance reached over plain http).
+novaideo.secure_cookies = true
+
 substanced.uploads_tempdir = %(here)s/../var/tmp_uploads
 mail.default_sender = kuneagi@example.org
 available_languages = en fr de
@@ -60,6 +70,9 @@ sms.service = novaideo.utilities.dummy_sms.DummySMSService
 
 # --- KEYCLOAK SSO (inert until issuer, client_id and client_secret
 # are set; docs/en/sso-keycloak.md). Goes in BOTH ini files. ---------
+# One setting per line and nothing after the value: an ini file has
+# no comment at the end of a line. The site refuses to start on an
+# oidc_sso setting it does not know or cannot read.
 # oidc_sso.issuer = https://keycloak.example.org/realms/myrealm
 # oidc_sso.client_id = kuneagi
 # oidc_sso.client_secret = ...
@@ -82,6 +95,15 @@ sms.service = novaideo.utilities.dummy_sms.DummySMSService
 # or a Cooperator):
 # oidc_sso.denied_url = https://members.example.org/
 # oidc_sso.button_title = Cosmopolitical
+# A member who already had an account here attaches it themself: one
+# sign-in with its password, then "Link my account". true hands a
+# pre-existing account over to whoever presents its address as
+# verified at the provider instead — only where the provider really
+# verifies every address (docs/en/sso-keycloak.md):
+# oidc_sso.adopt_by_email = false
+# The claim that gives a new account its public name (none: no
+# pseudonym, the account goes by first and last name):
+# oidc_sso.pseudonym_claim = preferred_username
 # A proof is good for this many seconds: past it the right to
 # contribute lapses and page loads go back through Keycloak:
 # oidc_sso.recheck_after = 86400

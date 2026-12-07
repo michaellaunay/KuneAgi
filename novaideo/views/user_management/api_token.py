@@ -47,8 +47,15 @@ class DisplayAPITokenStudyReport(BasicView):
                   'old. Please confirm again.') if sso_only else
                 _('Your password is incorrect. Please try again'), 'danger')
 
+        # a token IS the account: its holder reads it, nobody else
+        # does — not even an administrator, who may open this page
+        # and would then act through the API under the member's name
+        own = getattr(self.request, 'user', None) is self.context
+        token = getattr(self.context, 'api_token', None)
         values = {
-            'api_token': getattr(self.context, 'api_token', None),
+            'api_token': token if own else None,
+            'has_token': bool(token),
+            'own': own,
             'sso': sso,
             'sso_confirmed': sso and reauthenticated(
                 self.request, self.context),

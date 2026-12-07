@@ -4,14 +4,17 @@
 # licence: AGPL
 # author: Amen Souissi
 
+import contextlib
 import datetime
 
-from persistent.list import PersistentList
+import transaction
+from transaction.interfaces import TransientError
 
 from dace.util import (
     find_service as dace_find_service)
+from dace.relations import invalidate_cache
 from dace.objectofcollaboration.principal.util import (
-    grant_roles, revoke_roles, has_role)
+    grant_roles)
 
 from novaideo.content.processes.ballot_processes import close_votes
 from novaideo import _, log
@@ -52,12 +55,143 @@ def close_ballot(action, context, request):
 
 
 class BallotNotStarted(RuntimeError):
-    """The ballot process exists but its first action failed."""
+    """The ballot could not be started. Nothing of it is left."""
 
 
-def start_ballot_proc(context, process_id, created=None):
-    """Create and start a ballot process. ``created`` receives the
-    process as soon as it exists, for whoever must undo a failure."""
+class _CommitsDeferred(object):
+    """Stands in for the thread's transaction manager while a ballot
+    is built: ``commit`` waits for the end of the request, everything
+    else is the manager's own."""
+
+    def __init__(self, manager):
+        object.__setattr__(self, '_manager', manager)
+
+    def commit(self):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self._manager, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._manager, name, value)
+
+
+@contextlib.contextmanager
+def engine_commits_deferred():
+    """Build something with the engine in ONE transaction.
+
+    The engine commits each time it creates a process
+    (``dace.processinstance.process.Process.__init__``): a ballot,
+    which is three processes, was written in three instalments.
+    Whatever stopped in between — an error, a stop of the server, a
+    write conflict the engine swallows — left a ballot nobody could
+    vote in, visible to the other requests, and a request replayed
+    after a conflict found its own first half already there.
+
+    Inside this block those commits are put off: what is built is
+    committed with the request, all of it or nothing, and can be
+    taken back by a savepoint. Only this thread is concerned (the
+    manager of ``transaction`` is per thread), and only until the
+    block ends.
+    """
+    local = transaction.manager
+    manager = getattr(local, 'manager', None)
+    if manager is None or isinstance(manager, _CommitsDeferred):
+        # already deferred by a caller (or a ``transaction`` too old
+        # to have a manager per thread: nothing is deferred then, and
+        # a failure is refused by ``TransactionMark.take_back``)
+        yield
+        return
+    local.manager = _CommitsDeferred(manager)
+    try:
+        yield
+    finally:
+        local.manager = manager
+
+
+def retry_the_request():
+    """A write conflict came up (to be called from its ``except``,
+    before raising it again): the whole request is to be run again.
+
+    The transaction is doomed first. The web stack aborts and replays
+    the request by itself; but whoever swallows the error on its way
+    up — the GraphQL executor turns it into an ``errors`` entry of an
+    ordinary answer — would otherwise commit the half that was
+    written before it.
+    """
+    try:
+        transaction.doom()
+    except Exception:  # no transaction left to doom: nothing to commit
+        log.exception('ballot: the transaction cannot be doomed')
+
+
+class TransactionMark(object):
+    """Where the transaction stood before something was built."""
+
+    def __init__(self):
+        self.transaction = transaction.get()
+        # optimistic: a resource that cannot take a savepoint makes
+        # the rollback fail, not the ballot
+        self.savepoint = self.transaction.savepoint(optimistic=True)
+        self.hooks = self._hooks()
+        self.count = len(self.hooks) if self.hooks is not None else 0
+
+    def _hooks(self):
+        # no public way to take a hook back: the list is the
+        # transaction's own (``transaction`` 1.x to 5.x)
+        hooks = getattr(self.transaction, '_after_commit', None)
+        return hooks if isinstance(hooks, list) else None
+
+    def take_back(self):
+        """Undo everything written since the mark: the objects, and
+        the timers the engine armed for them (after-commit hooks: a
+        savepoint knows nothing of them, and they would fire for
+        events that no longer exist — or, for a reminder, for a
+        ballot that was never started).
+
+        When that cannot be done the transaction is doomed: nothing
+        of this request will be committed, rather than half a ballot.
+        """
+        try:
+            if not self.savepoint.valid:
+                raise RuntimeError(
+                    'the engine committed while the ballot was built')
+            self.savepoint.rollback()
+        except Exception:
+            log.exception('ballot: the failed start cannot be taken '
+                          'back, the transaction is doomed')
+            transaction.doom()
+            raise
+        hooks = self._hooks()
+        if hooks is not None and hooks is self.hooks:
+            del hooks[self.count:]
+        # what the request memoised (roles, actions) is of before
+        invalidate_cache()
+
+
+@contextlib.contextmanager
+def all_or_nothing():
+    """Build something with the engine: all of it, in one
+    transaction, or nothing.
+
+    An error raised inside the block comes out of it once everything
+    written since the block began has been taken back: the objects,
+    the messages queued, the timers armed. A write conflict comes out
+    as it is, the transaction doomed: the request is run again.
+    """
+    with engine_commits_deferred():
+        mark = TransactionMark()
+        try:
+            yield
+        except TransientError:
+            retry_the_request()
+            raise
+        except Exception:
+            mark.take_back()
+            raise
+
+
+def start_ballot_proc(context, process_id):
     def_container = dace_find_service('process_definition_container')
     runtime = dace_find_service('runtime')
     proc = None
@@ -65,8 +199,6 @@ def start_ballot_proc(context, process_id, created=None):
         pd = def_container.get_definition(process_id)
         proc = pd()
         proc.__name__ = proc.id
-        if created is not None:
-            created.append(proc)
         runtime.addtoproperty('processes', proc)
         proc.defineGraph(pd)
         proc.execution_context.add_involved_entity(
@@ -74,30 +206,6 @@ def start_ballot_proc(context, process_id, created=None):
         proc.execute()
 
     return proc
-
-
-def ballot_sub_process(ballot_proc):
-    """The voting sub-process of a ballot process, or None."""
-    actions = ballot_proc.get_actions('start_ballot')
-    return actions[0].sub_process if actions else None
-
-
-def ballot_is_usable(ballot_proc):
-    """Can somebody vote in this ballot? Not when its start was
-    interrupted: the engine commits along the way, and a process
-    killed in between leaves a ballot process without a ballot box,
-    or a box without its vote process."""
-    try:
-        sub_process = ballot_sub_process(ballot_proc)
-        if sub_process is None or \
-           not (getattr(sub_process, 'ballots', None) or ()):
-            return False
-        return bool(sub_process.execution_context.get_involved_collection(
-            'vote_processes'))
-    except Exception:
-        log.exception('ballot: cannot read the ballot %s',
-                      getattr(ballot_proc, 'id', None))
-        return False
 
 
 def ballot_result(vote_action, default_value=False):
@@ -117,6 +225,22 @@ def ballot_result(vote_action, default_value=False):
     return default_value
 
 
+def _open_ballot(ballot_proc, context, request):
+    """Run the first action of a ballot process: the one that creates
+    the ballot box and the vote process, and tells the electors.
+
+    What ``Process.execute_action`` does, minus its ``except
+    Exception: return False``: a ballot that does not start says why
+    (the log had nothing), and a write conflict stays a write
+    conflict, for the request to be retried.
+    """
+    workitems = ballot_proc.getWorkItems()
+    workitem = workitems[ballot_proc.id + '.start_ballot']
+    action = workitem.actions[0]
+    action.before_execution(context, request)
+    action.execute(context, request, {})
+
+
 def start_ballot(
         context, author, request,
         root, electors, process_id,
@@ -124,120 +248,48 @@ def start_ballot(
         before_start=None,
         initiator=None,
         subjects=[]):
-    from transaction.interfaces import TransientError
+    """Start a ballot on ``context``: all of it, or nothing.
+
+    The electors are those of ``electors`` who may sit in a ballot.
+    Raises :class:`BallotNotStarted` when the ballot cannot be
+    started; everything written for it has then been taken back,
+    roles and timers included, and the caller's transaction is as it
+    was before the call.
+    """
     from novaideo.oidc_sso import eligible_electors
     electors = eligible_electors(electors)
-    # the role may already be held for another ballot on this content
-    # (a vote of admission under way when a report comes in): only
-    # what this ballot grants is its own to take back
-    granted = []
-    if role:
-        granted = [elector for elector in electors
-                   if not has_role(user=elector, role=(role, context),
-                                   ignore_superiors=True)]
-
-    known_ballots = list(getattr(context, 'ballots', None) or ())
-    created = []
     ballot_proc = None
-    # The engine swallows every error of an action and answers False
-    # (execute_action): a ballot left half started would look like a
-    # ballot under way and never be voted. No transaction can take it
-    # back either — the engine commits when it creates a process — so
-    # whatever fails here, the start is undone by hand, then reported.
     try:
-        # start a moderation process
-        ballot_proc = start_ballot_proc(
-            context, process_id, created)
-        if ballot_proc:
-            ballot_proc.execution_context.add_involved_collection(
-                'electors', electors)
-            context.addtoproperty('ballot_processes', ballot_proc)
-            if before_start:
-                before_start(ballot_proc)
+        with all_or_nothing():
+            if role:
+                for elector in electors:
+                    grant_roles(
+                        user=elector,
+                        roles=((role, context),))
 
-            ballot_proc.initiator = initiator
-            ballot_proc.subjects = subjects
-            # written on the process, and granted only now: after an
-            # interruption, whoever cleans up finds the process and,
-            # on it, the roles to take back
-            ballot_proc.granted_role = role
-            ballot_proc.granted_electors = PersistentList(granted)
-            for elector in granted:
-                grant_roles(
-                    user=elector,
-                    roles=((role, context),))
+            # start a moderation process
+            ballot_proc = start_ballot_proc(
+                context, process_id)
+            if ballot_proc:
+                ballot_proc.execution_context.add_involved_collection(
+                    'electors', electors)
+                context.addtoproperty('ballot_processes', ballot_proc)
+                if before_start:
+                    before_start(ballot_proc)
 
-            if not ballot_proc.execute_action(
-                    context, request, 'start_ballot', {}):
-                raise BallotNotStarted(
-                    'the %s ballot could not be started' % process_id)
+                ballot_proc.initiator = initiator
+                ballot_proc.subjects = subjects
+                _open_ballot(ballot_proc, context, request)
     except TransientError:
-        raise  # a write conflict: the whole request is retried
+        raise
     except Exception as error:
-        discard_ballot(context, created[0] if created else None,
-                       known_ballots)
-        if isinstance(error, BallotNotStarted):
-            raise
-        log.exception('ballot: the %s ballot failed to start', process_id)
+        log.exception('ballot: the %s ballot failed to start',
+                      process_id)
         raise BallotNotStarted(
-            'the %s ballot could not be started: %r' % (process_id, error))
+            'the %s ballot could not be started: %r'
+            % (process_id, error))
 
     return ballot_proc
-
-
-def discard_ballot(context, ballot_proc, known_ballots=None):
-    """Undo a ballot whose start failed or was interrupted: its
-    processes, its ballots on the content, the role it gave (to the
-    electors who did not hold it before)."""
-    if ballot_proc is None:
-        return
-    runtime = dace_find_service('runtime')
-    try:
-        sub_process = ballot_sub_process(ballot_proc)
-        if sub_process is not None:
-            discard_sub_process(context, sub_process, runtime)
-        if known_ballots is not None:
-            # every ballot the attempt left on the content, even when
-            # the sub-process never got to know it
-            for ballot in list(getattr(context, 'ballots', None) or ()):
-                if ballot not in known_ballots:
-                    discard_ballot_box(context, ballot, runtime)
-    except Exception:
-        log.exception('ballot: cannot clean the sub-processes of %s',
-                      getattr(ballot_proc, 'id', None))
-    if getattr(ballot_proc, '__parent__', None) is not None:
-        runtime.delfromproperty('processes', ballot_proc)
-    if ballot_proc in (getattr(context, 'ballot_processes', None) or ()):
-        context.delfromproperty('ballot_processes', ballot_proc)
-    role = getattr(ballot_proc, 'granted_role', None)
-    if role:
-        for elector in list(
-                getattr(ballot_proc, 'granted_electors', None) or ()):
-            revoke_roles(user=elector, roles=((role, context),))
-
-
-def discard_sub_process(context, sub_process, runtime):
-    """Take a voting sub-process out, with its ballots and their
-    vote processes."""
-    for ballot in list(getattr(sub_process, 'ballots', None) or ()):
-        discard_ballot_box(context, ballot, runtime)
-    vote_processes = sub_process.execution_context.get_involved_collection(
-        'vote_processes') or ()
-    for process in list(vote_processes) + [sub_process]:
-        if getattr(process, '__parent__', None) is not None:
-            runtime.delfromproperty('processes', process)
-
-
-def discard_ballot_box(context, ballot, runtime, processes=()):
-    """Take a ballot off its content, with its vote processes."""
-    processes = list(processes) + [
-        process for process in runtime.processes
-        if getattr(process, 'ballot', None) is ballot]
-    for process in processes:
-        if getattr(process, '__parent__', None) is not None:
-            runtime.delfromproperty('processes', process)
-    if ballot in (getattr(context, 'ballots', None) or ()):
-        context.delfromproperty('ballots', ballot)
 
 
 def remove_vote_processes(ballot_action, runtime):

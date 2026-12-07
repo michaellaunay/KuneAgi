@@ -68,7 +68,11 @@ def correctitem_roles_validation(process, context):
 
 
 def correctitem_processsecurity_validation(process, context):
-    return global_user_processsecurity()
+    # accepting or rejecting a correction is a vote of the working
+    # group: the rule of every vote (a Cooperator, a fresh proof —
+    # site administrators included)
+    from novaideo.oidc_sso import may_vote
+    return global_user_processsecurity() and may_vote(get_current())
 
 
 def correctitem_state_validation(process, context):

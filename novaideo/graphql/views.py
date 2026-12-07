@@ -16,7 +16,8 @@ from substanced.util import get_oid
 from substanced.event import LoggedIn
 
 from novaideo.content.interface import IPerson
-from novaideo.oidc_sso import api_access_allowed, local_login_allowed
+from novaideo.oidc_sso import (
+    api_access_allowed, local_login_allowed, mark_session)
 from .schema import schema, get_user_by_token
 
 
@@ -116,8 +117,10 @@ def login(context, request):
     password = login_data.get('password', None)
     token = login_data.get('token', None)
     logged_user = None
+    by_token = False
     if token:
         logged_user = auth_user(token, request)
+        by_token = logged_user is not None
 
     if login and password:
         novaideo_catalog = find_catalog('novaideo')
@@ -140,6 +143,12 @@ def login(context, request):
                 logged_user.api_token = uuid.uuid4().hex
 
     if logged_user:
+        if by_token:
+            # the token is a door of the connector (issued after a
+            # confirmation at the provider): the session it opens is
+            # the account's own
+            mark_session(request, logged_user)
+
         headers = remember(request, get_oid(logged_user))
         request.registry.notify(LoggedIn(login, logged_user, context, request))
         logged_user.last_connection = datetime.datetime.now(tz=pytz.UTC)

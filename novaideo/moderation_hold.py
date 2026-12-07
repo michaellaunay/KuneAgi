@@ -21,10 +21,27 @@ finds electors — when a Cooperator signs in (:func:`release`).
 
 Without the connector nothing changes: a site that starts with its
 first members keeps the historical behaviour.
+
+How it holds together
+---------------------
+A ballot starts in one transaction or not at all
+(``content_ballot_management.start_ballot``): there is never a ballot
+half built to find, to finish or to clean. So the rules are short:
+
+- a file is written in the queue only when it has to wait (no
+  elector, or a start that failed and was taken back), in the
+  transaction that leaves it waiting;
+- it leaves the queue in the transaction that starts its ballot, or
+  when it no longer waits (decided by a moderator, removed);
+- nothing here ever removes a ballot.
+
+Two requests that deal with the same file at once — two sign-ins
+that take it up, a sign-in and a moderator who decides it — write
+the same objects (the file and its state, the queue): the storage
+refuses the second, which is run again and sees what the first did.
 """
 import importlib
 
-import transaction
 from transaction.interfaces import TransientError
 from persistent.list import PersistentList
 from pyramid.threadlocal import get_current_registry
@@ -84,11 +101,15 @@ BALLOT_ID = {
 
 def held(root):
     """The ``(kind, oid)`` of the files that wait for electors."""
-    return list(getattr(root, HELD_ATTR, None) or ())
+    return [tuple(entry) for entry in getattr(root, HELD_ATTR, None) or ()]
 
 
-def _enter(context, kind, root):
-    """Write this file in the queue; its entry."""
+def hold(context, kind, root, registry=None,
+         reason='no elector available'):
+    """Keep this file waiting for electors. False when the site does
+    not hold (no connector): the caller then decides by default."""
+    if not holds_decisions(registry):
+        return False
     files = getattr(root, HELD_ATTR, None)
     if files is None:
         files = PersistentList()
@@ -96,59 +117,9 @@ def _enter(context, kind, root):
     entry = (kind, get_oid(context))
     if entry not in files:
         files.append(entry)
-    return entry
-
-
-def hold(context, kind, root, registry=None):
-    """Keep this file waiting for electors. False when the site does
-    not hold (no connector): the caller then decides by default."""
-    if not holds_decisions(registry):
-        return False
-    entry = _enter(context, kind, root)
     log.warning(
-        'moderation: no elector available, %s %s is held until '
-        'a Cooperator who can vote signs in', kind, entry[1])
-    return True
-
-
-def start_or_hold(context, kind, request, root, **kw):
-    """Start the ballot of this file, or keep the file waiting.
-
-    False when there is no elector AND the site does not hold (no
-    connector): the caller then decides by default, as it always did.
-
-    When the site holds, the file is written in the queue BEFORE the
-    start and leaves it only once the ballot is started. The engine
-    commits while it builds a ballot: a file queued afterwards would
-    be lost by a failure in between — submitted for ever, with no
-    ballot and nobody to come back to it.
-    """
-    starter = _starter(kind)
-    if not holds_decisions():
-        return starter(context, request, root, **kw)
-    entry = _enter(context, kind, root)
-    try:
-        started = starter(context, request, root, **kw)
-    except TransientError:
-        raise  # a write conflict: the whole request is retried
-    except Exception:
-        # Not let through: aborting here would keep what the engine
-        # already committed and lose the clean-up. A ballot that
-        # failed to start was undone by start_ballot, and the next
-        # Cooperator who signs in tries again; a failure after the
-        # start (a message that cannot be sent) leaves a ballot under
-        # way, and the entry is dropped at that sign-in.
-        log.exception('moderation: the ballot of the %s %s could not '
-                      'start, the file stays held', kind, entry[1])
-        return True
-    if started:
-        files = getattr(root, HELD_ATTR)
-        if entry in files:
-            files.remove(entry)
-    else:
-        log.warning(
-            'moderation: no elector available, %s %s is held until '
-            'a Cooperator who can vote signs in', kind, entry[1])
+        'moderation: %s, %s %s is held until a Cooperator who can '
+        'vote signs in', reason, kind, entry[1])
     return True
 
 
@@ -160,33 +131,108 @@ def _own_ballots(context, kind):
 
 def still_waiting(context, kind):
     """Does this file still wait for ITS ballot? Not when it was
-    removed, decided by a moderator, or given meanwhile a ballot in
-    which somebody can vote. A ballot process alone proves nothing:
-    an interrupted start leaves one without a ballot box."""
-    from novaideo.content.processes.content_ballot_management import (
-        ballot_is_usable)
+    removed, decided by a moderator, or given that ballot meanwhile.
+    The other ballots of a content (a proposal under a vote of its
+    working group) say nothing about this one."""
     if context is None or getattr(context, '__parent__', None) is None:
         return False
     if WAITING_STATE[kind] not in getattr(context, 'state', ()):
         return False
-    return not any(ballot_is_usable(ballot)
-                   for ballot in _own_ballots(context, kind))
+    return not _own_ballots(context, kind)
 
 
-def clear_wreckage(context, kind):
-    """Remove what an interrupted start left on a file that still
-    waits: every ballot of its kind is then unusable."""
+def _start(kind, context, request, root, **kw):
+    """Run the starter of this kind, in one transaction: whatever
+    the engine creates for it (the ballot, the reminder of a
+    registration) is committed with the request, never on the way."""
     from novaideo.content.processes.content_ballot_management import (
-        discard_ballot)
-    for ballot in _own_ballots(context, kind):
-        log.warning('moderation: removing the unusable %s ballot of '
-                    '%s', kind, get_oid(context, None))
-        discard_ballot(context, ballot)
-
-
-def _starter(kind):
+        engine_commits_deferred)
     module, name = STARTERS[kind]
-    return getattr(importlib.import_module(module), name)
+    starter = getattr(importlib.import_module(module), name)
+    with engine_commits_deferred():
+        return starter(context, request, root, **kw)
+
+
+def _forget(context, kind, root):
+    """Take this file off the queue, if it is there."""
+    files = getattr(root, HELD_ATTR, None)
+    entry = (kind, get_oid(context, None))
+    if files and entry in files:
+        files.remove(entry)
+
+
+def _claim(context):
+    """Mark this file, and its state, as written by the transaction
+    that starts its ballot.
+
+    A ballot is made of new objects: by itself, starting one writes
+    nothing that a decision on the file writes too. A moderator who
+    archives the file while a Cooperator signs in would then leave a
+    decided file with a ballot under way — which decides it again
+    when it ends. Marked, the two transactions write the same
+    objects: the storage refuses the second one, which is run again
+    and sees what the first did.
+    """
+    for obj in (context, getattr(context, 'state', None)):
+        if getattr(obj, '_p_jar', None) is not None:
+            obj._p_changed = True
+
+
+def _attempt(context, kind, request, root, **kw):
+    """Draw the electors of this file and start its ballot.
+
+    Returns ``(started, reason)``: whether the file has its ballot
+    now, and why not otherwise. A start that fails leaves the file
+    exactly as it was: it simply still waits. Only a write conflict
+    goes through, for the request to be retried — and a failure that
+    cannot be taken back, which dooms the transaction.
+    """
+    from novaideo.content.processes.content_ballot_management import (
+        TransactionMark, retry_the_request)
+    mark = TransactionMark()
+    try:
+        started = _start(kind, context, request, root, **kw)
+    except TransientError:
+        retry_the_request()
+        raise
+    except Exception:
+        if not _own_ballots(context, kind):
+            log.exception(
+                'moderation: the ballot of the %s %s could not start',
+                kind, get_oid(context, None))
+            mark.take_back()
+            return False, 'the ballot could not start'
+        # the ballot is there, the electors can vote: what came
+        # after it (a message to the author) is not worth it
+        log.exception(
+            'moderation: the ballot of the %s %s is started, but '
+            'what follows its start failed',
+            kind, get_oid(context, None))
+        started = True
+    if not started:
+        return False, 'no elector available'
+    _claim(context)
+    return True, None
+
+
+def start_or_hold(context, kind, request, root, **kw):
+    """Start the ballot of this file, or keep the file waiting.
+
+    False when there is no elector AND the site does not hold (no
+    connector): the caller then decides by default, as it always did.
+    When the site holds, always True: the file has its ballot, or it
+    is in the queue — never in between, whatever the caller does
+    with an error.
+    """
+    if not holds_decisions():
+        return _start(kind, context, request, root, **kw)
+    started, reason = _attempt(context, kind, request, root, **kw)
+    if started:
+        # a report held earlier, started by this new report
+        _forget(context, kind, root)
+    else:
+        hold(context, kind, root, reason=reason)
+    return True
 
 
 def release(request):
@@ -197,36 +243,36 @@ def release(request):
     the others nor the sign-in under way.
     Returns the number of ballots started.
     """
+    from novaideo.content.processes.content_ballot_management import (
+        retry_the_request)
+    from novaideo.participation import site_acts
     root = request.root
     files = getattr(root, HELD_ATTR, None)
     if not files:
         return 0
     started = 0
     for entry in list(files):
-        kind, oid = entry
-        context = get_obj(oid)
-        if not still_waiting(context, kind):
-            files.remove(entry)
-            continue
-        savepoint = transaction.savepoint()
         try:
-            clear_wreckage(context, kind)
-            done = _starter(kind)(context, request, root)
+            kind, oid = entry
+            context = get_obj(oid)
+            if not still_waiting(context, kind):
+                files.remove(entry)
+                continue
+            # the site takes the file up: not an action of whoever
+            # the browser is signed in as while the member signs in
+            with site_acts():
+                taken = _attempt(context, kind, request, root)[0]
+            if taken:
+                files.remove(entry)
+                started += 1
         except TransientError:
-            raise  # a write conflict: the whole request is retried
+            retry_the_request()
+            raise
         except Exception:
-            # what the starter wrote is taken back when it still can
-            # be: the engine commits when it creates a process, and a
-            # ballot that fails to start then undoes itself
-            # (content_ballot_management.start_ballot)
-            if savepoint.valid:
-                savepoint.rollback()
-            log.exception('moderation: cannot start the ballot of the '
-                          'held %s %s', kind, oid)
-            continue
-        if done:
-            files.remove(entry)
-            started += 1
+            # an entry nobody can read must not close the door on
+            # the member who signs in
+            log.exception('moderation: cannot take up the held file '
+                          '%r', entry)
     if started:
         log.info('moderation: %s held ballot(s) started', started)
     return started

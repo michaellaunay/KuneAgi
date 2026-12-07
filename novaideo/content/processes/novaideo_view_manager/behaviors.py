@@ -19,7 +19,7 @@ from dace.processinstance.core import PROCESS_HISTORY_KEY
 from novaideo.content.interface import (
     INovaIdeoApplication,
     INode)
-from novaideo import _, nothing
+from novaideo import _, nothing, log
 from novaideo.content.processes import (
     global_user_processsecurity, access_user_processsecurity)
 from novaideo.core import access_action
@@ -325,13 +325,18 @@ class SeeEntityHistory(InfiniteCardinality):
         return {}
 
 
-def contact_processsecurity_validation(process, context):
-    root = getSite()
-    for contact in getattr(root, 'contacts', []):
-        if contact.get('email', None):
-            return True
+def contact_emails(root=None):
+    """The addresses of the site's contacts: the only ones the
+    contact form writes to."""
+    if root is None:
+        root = getSite()
 
-    return False
+    return [contact.get('email') for contact in getattr(root, 'contacts', [])
+            if contact.get('email', None)]
+
+
+def contact_processsecurity_validation(process, context):
+    return bool(contact_emails())
 
 
 class Contact(InfiniteCardinality):
@@ -349,8 +354,18 @@ class Contact(InfiniteCardinality):
         subject = appstruct.get('subject')
         mail = appstruct.get('message')
         sender = appstruct.get('email')
-        services = appstruct.get('services')
-        alert('email', [sender], list(services),
+        # the form offers the contacts of the site and nothing else:
+        # whatever is posted, the site writes to them only (it was a
+        # relay to any address, for anybody, visitors included)
+        known = contact_emails(request.root)
+        services = [service for service in appstruct.get('services') or ()
+                    if service in known]
+        if not services:
+            log.warning('contact: no recipient among the contacts of '
+                        'the site, nothing sent')
+            return {}
+
+        alert('email', [sender], services,
               subject=subject, body=mail)
         return {}
 

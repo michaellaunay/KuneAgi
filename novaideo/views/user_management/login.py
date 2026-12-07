@@ -33,6 +33,7 @@ from novaideo.connectors.core import CONNECTOR_PROCESSES
 from novaideo.oidc_sso import (
     local_login_allowed,
     login_button as oidc_sso_login_button,
+    offer_link,
     safe_came_from)
 
 
@@ -121,6 +122,9 @@ class LoginView(BasicView):
                     if hasattr(user, 'reindex'):
                         user.reindex()
 
+                    # a local account can be attached to the identity
+                    # of its holder at the single sign-on
+                    offer_link(request, user)
                     return HTTPFound(location=came_from, headers=headers)
                 elif valid_check and 'deactivated' in getattr(user, 'state', []):
                     error = ViewError()
@@ -149,7 +153,7 @@ class LoginView(BasicView):
             log.warning(e)
 
         values = dict(
-            oidc_sso=oidc_sso_login_button(request),
+            oidc_sso=oidc_sso_login_button(request, came_from=came_from),
             url=request.resource_url(request.virtual_root, 'login'),
             came_from=came_from,
             login=login,

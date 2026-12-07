@@ -58,7 +58,7 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
    `SIBLINGS=0` (strictement les commits verrouillés). La
    construction n'est une cible valide que si les deux étages de CI
    sont verts à ce commit ET si la suite de caractérisation complète
-   (203 tests, 152 + 51) passe localement sur la construction fraîche,
+   (268 tests, 217 + 51) passe localement sur la construction fraîche,
    en ses deux moitiés (les filtres `-m` exacts
    sont dans [`modern-harness.md`](modern-harness.md)). Cela prouve la
    cible AVANT toute donnée de production. Après le merge-back vers
@@ -67,6 +67,13 @@ Les artefacts d'appui référencés ici sont dans le dépôt :
 
 2. `cp etc/production-modern.ini.example etc/production.ini`, puis
    éditer : secrets, URL publique, `mail.default_sender`, langues.
+   Les deux secrets (`substanced.secret`, `novaideo.secret`) sont
+   chacun une longue valeur aléatoire — `python3 -c "import secrets;
+   print(secrets.token_urlsafe(48))"` — et les mêmes dans les deux
+   fichiers ini : le site ne démarre pas sur le `CHANGE-ME` du
+   gabarit, et signale à chaque démarrage un secret de moins de
+   32 caractères. Garder `novaideo.secure_cookies = true` (le site
+   est servi en HTTPS).
    Garder `tm.annotate_user = false` (non optionnel sur la pile
    moderne) et garder pour l'instant le **bloc du profil de réveil**
    tel que livré (`novaideo.mail_debug = true` → `var/mail-out/`,
@@ -102,6 +109,14 @@ blobs sous `var/blobstorage/` ; créer `var/mail-out/` et
   (`$2a`, cryptacular) se vérifient sous la pile moderne : le
   correctif d'API mot de passe de la campagne honore les deux
   générations (compatibles bcrypt).
+  Tester le login **à travers le frontal HTTPS** : avec
+  `novaideo.secure_cookies = true`, un navigateur (ou `curl`) qui
+  atteint l'instance en HTTP clair ne renvoie pas ses témoins, et la
+  connexion semble réussir sans tenir. Derrière le frontal, rien
+  d'autre n'est requis : l'application lit le témoin quel que soit
+  le schéma qu'elle voit elle-même. Tant que l'instance n'est
+  joignable qu'en HTTP clair, passer la ligne à `false` dans les
+  deux fichiers — et la remettre à `true` avant l'ouverture.
 - Le recensement en agrégats colle aux chiffres de répétition pour
   cette base (enregistrements, classes, zéro broken).
 - Les requêtes de catalogue répondent ; les listes clés se rendent.
